@@ -17,7 +17,17 @@
   var _siteDataCache = { kml: null, routes: null, photos: [] };
   var _siteUnsubscribers = [];
   var _renderDebounceTimer = null;
+  var _markerRenderDebounceTimer = null;
   var _siteInitLoaded = { kml: false, routes: false, photos: false };
+  var _sitePrimaryRendered = false;
+  var _kmlWriteQueue = Promise.resolve();
+  var _longPressReqId = 0;
+
+  function enqueueKmlWrite(fn) {
+    var next = _kmlWriteQueue.then(fn);
+    _kmlWriteQueue = next.catch(function () {});
+    return next;
+  }
 
   function getState() {
     if (!S) S = MWMAP._state;
@@ -40,6 +50,12 @@
   function closeSiteSelectModal() {
     var overlay = document.getElementById('kml-site-overlay');
     if (overlay) overlay.classList.remove('show');
+    if (MWMAP.manualRoute && typeof MWMAP.manualRoute.clearTempManualRoute === 'function') {
+      MWMAP.manualRoute.clearTempManualRoute();
+    }
+    if (MWMAP.kmlParser && typeof MWMAP.kmlParser.clearKmlPreview === 'function') {
+      MWMAP.kmlParser.clearKmlPreview();
+    }
   }
 
   // =============================================
@@ -50,7 +66,7 @@
     var map = MWMAP.map;
     var geocoder = MWMAP.geocoder;
     if (!map) return;
-    if (s.isManualMarkerMode || s.isManualRouteMode) return;
+    if (s.isManualRouteMode || s.isMeasureMode) return;
 
     if (s.currentInfoWindow) {
       s.currentInfoWindow.close();
@@ -74,19 +90,25 @@
       }
     });
 
+    var reqId = ++_longPressReqId;
+    var activeMarker = s.longPressTempMarker;
+
     function openInfo(addressText) {
+      if (reqId !== _longPressReqId || s.isManualRouteMode || s.isMeasureMode || s.longPressTempMarker !== activeMarker) {
+        return;
+      }
       var lat = typeof latLng.lat === 'function' ? latLng.lat() : latLng.lat;
       var lng = typeof latLng.lng === 'function' ? latLng.lng() : latLng.lng;
       var idSuffix = String(Date.now());
       var addr = addressText || '주소를 찾을 수 없습니다.';
       var html =
-        '<div style="padding:12px;max-width:260px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;">' +
-        '<div style="font-size:13px;color:#111827;margin-bottom:8px;">' + addr + '</div>' +
+        '<div style="padding:12px;max-width:260px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:#f1f5f9;">' +
+        '<div style="font-size:13px;color:#cbd5e1;margin-bottom:10px;line-height:1.4;">' + addr + '</div>' +
         '<button id="longpress-create-marker-' + idSuffix + '" ' +
-        'style="width:100%;padding:8px 10px;border:none;border-radius:8px;background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;font-size:13px;font-weight:500;cursor:pointer;margin-bottom:6px;">마커 생성</button>' +
+        'style="width:100%;padding:8px 10px;border:none;border-radius:8px;background:#ef4444;color:#fff;font-size:13px;font-weight:600;cursor:pointer;margin-bottom:6px;">마커 생성</button>' +
         '<button id="longpress-take-photo-' + idSuffix + '" ' +
-        'style="width:100%;padding:8px 10px;border:none;border-radius:8px;background:linear-gradient(135deg,#3b82f6,#2563eb);color:#fff;font-size:13px;font-weight:500;cursor:pointer;">사진 촬영</button>' +
-        '<input type="file" id="longpress-file-input-' + idSuffix + '" accept="image/*" capture="environment" style="display:none;" />' +
+        'style="width:100%;padding:8px 10px;border:none;border-radius:8px;background:#0284c7;color:#fff;font-size:13px;font-weight:600;cursor:pointer;">사진 촬영</button>' +
+        '<input type="file" id="longpress-file-input-' + idSuffix + '" accept="image/*" style="display:none;" />' +
         '</div>';
 
       if (s.currentInfoWindow) {
@@ -152,6 +174,19 @@
 
           if (photoBtn && fileInput) {
             photoBtn.addEventListener('click', function () {
+              var isInternalMode = (MWMAP.localFs && MWMAP.localFs.getStorageMode() === 'internal');
+              if (isInternalMode) {
+                if (!s.selectedSiteId) {
+                  alert('사진을 저장할 현장을 먼저 선택해 주세요.\n(프로젝트 패널에서 현장을 선택하거나 추가해 주세요)');
+                  return;
+                }
+                if (typeof MWMAP.localFs.ensureDirectoryReady === 'function') {
+                  MWMAP.localFs.ensureDirectoryReady().then(function (ready) {
+                    if (ready) fileInput.click();
+                  });
+                  return;
+                }
+              }
               fileInput.click();
             });
 
@@ -159,10 +194,11 @@
               var file = e.target.files[0];
               if (!file) return;
 
-              var reader = new FileReader();
-              reader.onload = function (event) {
-                var img = new Image();
-                img.onload = function () {
+              var objectUrl = URL.createObjectURL(file);
+              var img = new Image();
+
+              function processLoadedImage() {
+                try {
                   var canvas = document.createElement('canvas');
                   var ctx = canvas.getContext('2d');
                   
@@ -186,26 +222,19 @@
                   canvas.width = width;
                   canvas.height = height;
                   ctx.drawImage(img, 0, 0, width, height);
-                  
-                  // 품질 0.7 (70%) 적용 (용량 초과 방지 및 선명한 화질 유지)
-                  var base64Data = canvas.toDataURL('image/jpeg', 0.7);
-                  
+
                   // 내부메모리 저장 모드 여부 확인
                   var isInternalMode = (MWMAP.localFs && MWMAP.localFs.getStorageMode() === 'internal');
 
-                  // 1MB Firestore 안전 크기 확인 (파이어베이스 모드일 때만 적용)
-                  if (!isInternalMode && base64Data.length > 850000) {
-                    alert('사진 용량이 너무 큽니다. Firestore 한도 방지를 위해 더 작은 사진을 선택해 주세요.');
-                    return;
-                  }
-
-                  if (s.currentInfoWindow) {
-                    s.currentInfoWindow.close();
-                    s.currentInfoWindow = null;
-                  }
-                  if (s.longPressTempMarker) {
-                    s.longPressTempMarker.setMap(null);
-                    s.longPressTempMarker = null;
+                  function cleanupLongPressUi() {
+                    if (s.currentInfoWindow) {
+                      s.currentInfoWindow.close();
+                      s.currentInfoWindow = null;
+                    }
+                    if (s.longPressTempMarker) {
+                      s.longPressTempMarker.setMap(null);
+                      s.longPressTempMarker = null;
+                    }
                   }
 
                   if (isInternalMode) {
@@ -214,16 +243,44 @@
                       alert('사진을 저장할 현장을 먼저 선택해 주세요.\n(프로젝트 패널에서 현장을 선택하거나 추가해 주세요)');
                       return;
                     }
+                    cleanupLongPressUi();
                     var siteName = (MWMAP.sites && typeof MWMAP.sites.getSiteTitle === 'function')
                       ? MWMAP.sites.getSiteTitle(activeSiteId)
                       : activeSiteId;
 
+                    if (typeof canvas.toBlob === 'function') {
+                      canvas.toBlob(function (blob) {
+                        if (!blob) {
+                          alert('사진 변환에 실패했습니다.');
+                          return;
+                        }
+                        MWMAP.localFs.savePhotoToInternalStorage(activeSiteId, siteName, {
+                          lat: lat,
+                          lng: lng,
+                          blob: blob,
+                          memo: ''
+                        }).then(function () {
+                          if (MWMAP.sites && typeof MWMAP.sites.showSyncSuccessBadge === 'function') {
+                            MWMAP.sites.showSyncSuccessBadge();
+                          }
+                          if (MWMAP.manualMarker && typeof MWMAP.manualMarker.renderLocalMarkers === 'function') {
+                            MWMAP.manualMarker.renderLocalMarkers(activeSiteId);
+                          }
+                        }).catch(function (err) {
+                          console.error('[kml-import] 내부메모리 사진 저장 실패:', err);
+                          alert('내부메모리 사진 저장 실패: ' + (err.message || err));
+                        });
+                      }, 'image/jpeg', 0.7);
+                      return;
+                    }
+
+                    var fallbackBase64 = canvas.toDataURL('image/jpeg', 0.7);
                     MWMAP.localFs.savePhotoToInternalStorage(activeSiteId, siteName, {
                       lat: lat,
                       lng: lng,
-                      base64Data: base64Data,
+                      base64Data: fallbackBase64,
                       memo: ''
-                    }).then(function (savedMarker) {
+                    }).then(function () {
                       if (MWMAP.sites && typeof MWMAP.sites.showSyncSuccessBadge === 'function') {
                         MWMAP.sites.showSyncSuccessBadge();
                       }
@@ -235,6 +292,14 @@
                       alert('내부메모리 사진 저장 실패: ' + (err.message || err));
                     });
                   } else {
+                    // 품질 0.7 (70%) 적용 (용량 초과 방지 및 선명한 화질 유지)
+                    var base64Data = canvas.toDataURL('image/jpeg', 0.7);
+                    // 1MB Firestore 안전 크기 확인 (파이어베이스 모드일 때만 적용)
+                    if (base64Data.length > 850000) {
+                      alert('사진 용량이 너무 큽니다. Firestore 한도 방지를 위해 더 작은 사진을 선택해 주세요.');
+                      return;
+                    }
+                    cleanupLongPressUi();
                     var markers = [{
                       lat: lat,
                       lng: lng,
@@ -250,10 +315,22 @@
                       MWMAP.manualMarker.openSiteSelectModalForManualMarkers(markers);
                     }
                   }
-                };
-                img.src = event.target.result;
+                } finally {
+                  URL.revokeObjectURL(objectUrl);
+                }
+              }
+
+              img.onload = function () {
+                if (typeof img.decode === 'function') {
+                  img.decode().then(processLoadedImage).catch(processLoadedImage);
+                } else {
+                  processLoadedImage();
+                }
               };
-              reader.readAsDataURL(file);
+              img.onerror = function () {
+                URL.revokeObjectURL(objectUrl);
+              };
+              img.src = objectUrl;
             });
           }
         });
@@ -282,6 +359,10 @@
     if (_renderDebounceTimer) {
       clearTimeout(_renderDebounceTimer);
       _renderDebounceTimer = null;
+    }
+    if (_markerRenderDebounceTimer) {
+      clearTimeout(_markerRenderDebounceTimer);
+      _markerRenderDebounceTimer = null;
     }
     _siteUnsubscribers.forEach(function (unsub) {
       if (typeof unsub === 'function') { try { unsub(); } catch (e) {} }
@@ -385,6 +466,23 @@
     }, 80);
   }
 
+  /** 사진/마커 변경 시 KML 도면과 경로는 유지하고 마커만 초고속 부분 갱신 */
+  function scheduleMarkersOnlyReRender() {
+    if (_markerRenderDebounceTimer) clearTimeout(_markerRenderDebounceTimer);
+    _markerRenderDebounceTimer = setTimeout(function () {
+      _markerRenderDebounceTimer = null;
+      if (!_activeSiteId) return;
+      var s = getState();
+      var mergedData = buildMergedData();
+      s.latestData = mergedData;
+      if (MWMAP.manualMarker && typeof MWMAP.manualMarker.refreshManualMarkersOnly === 'function') {
+        MWMAP.manualMarker.refreshManualMarkersOnly(mergedData, _activeSiteId);
+      } else {
+        MWMAP.mapRenderer.renderFromFirestoreData(mergedData);
+      }
+    }, 50);
+  }
+
   // =============================================
   // 현장 활성화 해제
   // =============================================
@@ -423,6 +521,7 @@
     _activeSiteId = siteId;
     _siteDataCache = { kml: null, routes: null, photos: [] };
     _siteInitLoaded = { kml: false, routes: false, photos: false };
+    _sitePrimaryRendered = false;
 
     s.selectedSiteId = siteId;
 
@@ -447,14 +546,30 @@
     var routesRef = fs.doc(window.db, 'users', 'currentUser', 'schedules', siteId, 'data', 'routes_doc');
     var photosColRef = fs.collection(window.db, 'users', 'currentUser', 'schedules', siteId, 'photos');
 
-    /** KML·경로·사진 3개 리스너가 모두 첫 응답을 받으면 렌더링 + 지도 범위 맞춤 */
+    /** KML·경로가 도착하는 즉시 도면을 먼저 렌더링하고, 사진은 도착 즉시 마커만 덧그려 체감 로딩 극대화 */
     function checkAllInitialLoaded() {
-      if (_siteInitLoaded.kml && _siteInitLoaded.routes && _siteInitLoaded.photos) {
+      if (!_sitePrimaryRendered && _siteInitLoaded.kml && _siteInitLoaded.routes) {
+        _sitePrimaryRendered = true;
         var mergedData = buildMergedData();
         s.latestData = mergedData;
         MWMAP.mapRenderer.renderFromFirestoreData(mergedData);
         if (!keepZoom) {
-          fitBoundsFromData(mergedData, siteId); // 초기 1회만 지도 범위 맞춤
+          fitBoundsFromData(mergedData, siteId);
+        }
+        return;
+      }
+      if (_sitePrimaryRendered && _siteInitLoaded.photos) {
+        var updatedData = buildMergedData();
+        s.latestData = updatedData;
+        if (MWMAP.manualMarker && typeof MWMAP.manualMarker.refreshManualMarkersOnly === 'function') {
+          MWMAP.manualMarker.refreshManualMarkersOnly(updatedData, siteId);
+        } else {
+          MWMAP.mapRenderer.renderFromFirestoreData(updatedData);
+        }
+        var hasKmlOrRoutes = (_siteDataCache.kml && _siteDataCache.kml.shapes) ||
+          (_siteDataCache.routes && Array.isArray(_siteDataCache.routes.routes) && _siteDataCache.routes.routes.length > 0);
+        if (!keepZoom && !hasKmlOrRoutes && _siteDataCache.photos.length > 0) {
+          fitBoundsFromData(updatedData, siteId);
         }
       }
     }
@@ -468,15 +583,45 @@
       }
     }
 
-    // KML 도면 실시간 구독
+    // KML 도면 실시간 구독 (단일 문서 및 대용량 분할 청크 자동 병합 지원)
     var unsubKml = fs.onSnapshot(kmlRef,
       function (snap) {
-        _siteDataCache.kml = (snap && snap.exists && snap.exists()) ? snap.data() : null;
-        if (!_siteInitLoaded.kml) {
-          _siteInitLoaded.kml = true;
-          checkAllInitialLoaded();
+        var rawKml = (snap && snap.exists && snap.exists()) ? snap.data() : null;
+        if (rawKml && rawKml.isChunked && typeof rawKml.chunkCount === 'number' && rawKml.chunkCount > 0) {
+          var chunkPromises = [];
+          for (var cIdx = 0; cIdx < rawKml.chunkCount; cIdx++) {
+            var cRef = fs.doc(window.db, 'users', 'currentUser', 'schedules', siteId, 'data', 'kml_chunk_' + cIdx);
+            chunkPromises.push(fs.getDoc(cRef));
+          }
+          Promise.all(chunkPromises).then(function (chunkSnaps) {
+            if (_activeSiteId !== siteId) return;
+            var mergedShapes = { points: [], lines: [], polygons: [] };
+            chunkSnaps.forEach(function (cSnap) {
+              if (cSnap && cSnap.exists && cSnap.exists()) {
+                var cd = cSnap.data() || {};
+                var cs = cd.shapes || {};
+                if (Array.isArray(cs.points)) mergedShapes.points = mergedShapes.points.concat(cs.points);
+                if (Array.isArray(cs.lines)) mergedShapes.lines = mergedShapes.lines.concat(cs.lines);
+                if (Array.isArray(cs.polygons)) mergedShapes.polygons = mergedShapes.polygons.concat(cs.polygons);
+              }
+            });
+            rawKml.shapes = mergedShapes;
+            _siteDataCache.kml = rawKml;
+            if (!_siteInitLoaded.kml) {
+              _siteInitLoaded.kml = true;
+              checkAllInitialLoaded();
+            } else {
+              scheduleReRender();
+            }
+          }).catch(handleSnapshotError);
         } else {
-          scheduleReRender(); // 팀원 변경 사항 → 80ms 후 자동 갱신
+          _siteDataCache.kml = rawKml;
+          if (!_siteInitLoaded.kml) {
+            _siteInitLoaded.kml = true;
+            checkAllInitialLoaded();
+          } else {
+            scheduleReRender(); // 팀원 변경 사항 → 80ms 후 자동 갱신
+          }
         }
       },
       handleSnapshotError
@@ -510,11 +655,26 @@
           });
         }
         _siteDataCache.photos = photoMarkers;
+        // 현재 열려있는 사진 모달의 사진이 다른 기기에서 삭제되었거나 메모가 변경된 경우 실시간 반영
+        if (s.activePhotoSiteId === siteId && s.activePhotoDocId && (!s.activePhotoData || !s.activePhotoData.isLocalFs)) {
+          var updatedActivePhoto = photoMarkers.find(function (pm) { return pm.__photoDocId === s.activePhotoDocId; });
+          if (!updatedActivePhoto) {
+            if (MWMAP.mapRenderer && typeof MWMAP.mapRenderer.closePhotoModal === 'function') {
+              MWMAP.mapRenderer.closePhotoModal();
+            }
+          } else {
+            s.activePhotoData = updatedActivePhoto;
+            var memoEl = document.getElementById('photo-modal-memo');
+            if (memoEl && document.activeElement !== memoEl) {
+              memoEl.value = updatedActivePhoto.description || '';
+            }
+          }
+        }
         if (!_siteInitLoaded.photos) {
           _siteInitLoaded.photos = true;
           checkAllInitialLoaded();
         } else {
-          scheduleReRender();
+          scheduleMarkersOnlyReRender();
         }
       },
       handleSnapshotError
@@ -525,8 +685,170 @@
   }
 
   // =============================================
-  // KML 저장
+  // KML 저장 (단일 문서 및 700KB 초과 대용량 자동 분할 저장 지원)
   // =============================================
+  var KML_SINGLE_DOC_LIMIT_BYTES = 700000; // 약 700KB 이하는 단일 문서로 저장
+  var KML_CHUNK_MAX_BYTES = 580000;        // 분할 시 조각당 최대 약 580KB
+
+  function getUtf8ByteSize(obj) {
+    var str = typeof obj === 'string' ? obj : JSON.stringify(obj);
+    if (window.TextEncoder) {
+      return new TextEncoder().encode(str).length;
+    }
+    return str.length * 2;
+  }
+
+  function splitShapesIntoChunks(shapes) {
+    var chunks = [];
+    var currentChunk = { points: [], lines: [], polygons: [] };
+    var currentBytes = 100;
+
+    function pushItem(type, item) {
+      var itemBytes = getUtf8ByteSize(item) + 4;
+      if (
+        currentBytes + itemBytes > KML_CHUNK_MAX_BYTES &&
+        (currentChunk.points.length + currentChunk.lines.length + currentChunk.polygons.length > 0)
+      ) {
+        chunks.push(currentChunk);
+        currentChunk = { points: [], lines: [], polygons: [] };
+        currentBytes = 100;
+      }
+      currentChunk[type].push(item);
+      currentBytes += itemBytes;
+    }
+
+    ((shapes && shapes.points) || []).forEach(function (pt) { pushItem('points', pt); });
+    ((shapes && shapes.lines) || []).forEach(function (ln) { pushItem('lines', ln); });
+    ((shapes && shapes.polygons) || []).forEach(function (pg) { pushItem('polygons', pg); });
+
+    if ( currentChunk.points.length + currentChunk.lines.length + currentChunk.polygons.length > 0 || !chunks.length) {
+      chunks.push(currentChunk);
+    }
+    return chunks;
+  }
+
+  /** 도면 덮어쓰기 시 더 이상 쓰이지 않는 이전 KML 조각 문서(kml_chunk_*) 자동 삭제 */
+  function cleanupOldKmlChunks(siteId, keepChunkCount) {
+    var firestore = window.firestore;
+    if (!firestore || !window.db || !siteId) return Promise.resolve();
+    var dataColRef = firestore.collection(window.db, 'users', 'currentUser', 'schedules', siteId, 'data');
+    return firestore.getDocs(dataColRef).then(function (snap) {
+      var dels = [];
+      if (snap && snap.forEach) {
+        snap.forEach(function (docSnap) {
+          var docId = docSnap.id || '';
+          if (docId.indexOf('kml_chunk_') === 0) {
+            var idx = parseInt(docId.replace('kml_chunk_', ''), 10);
+            if (isNaN(idx) || idx >= keepChunkCount) {
+              dels.push(firestore.deleteDoc(docSnap.ref));
+            }
+          }
+        });
+      }
+      return dels.length ? Promise.all(dels) : Promise.resolve();
+    }).catch(function (err) {
+      console.warn('[kml-import] 이전 KML 조각 문서 정리 실패 (무시 가능):', err);
+    });
+  }
+
+  function writeKmlPayloadWithChunks(siteId, payload) {
+    return enqueueKmlWrite(function () {
+      return _writeKmlPayloadWithChunksImpl(siteId, payload);
+    });
+  }
+
+  function _writeKmlPayloadWithChunksImpl(siteId, payload) {
+    var firestore = window.firestore;
+    var kmlDocRef = firestore.doc(window.db, 'users', 'currentUser', 'schedules', siteId, 'data', 'kml_doc');
+    var shapes = payload.shapes || { points: [], lines: [], polygons: [] };
+
+    var cleanDoc = {
+      fileName: payload.fileName || 'drawing.kml',
+      uploadedAt: payload.uploadedAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      featureCount: (shapes.points ? shapes.points.length : 0) +
+                    (shapes.lines ? shapes.lines.length : 0) +
+                    (shapes.polygons ? shapes.polygons.length : 0),
+      pointCount: shapes.points ? shapes.points.length : 0,
+      lineCount: shapes.lines ? shapes.lines.length : 0,
+      polygonCount: shapes.polygons ? shapes.polygons.length : 0,
+      isChunked: false,
+      chunkCount: 0,
+      shapes: shapes
+    };
+
+    var totalBytes = getUtf8ByteSize(cleanDoc);
+    if (totalBytes <= KML_SINGLE_DOC_LIMIT_BYTES) {
+      return firestore.setDoc(kmlDocRef, cleanDoc).then(function () {
+        return cleanupOldKmlChunks(siteId, 0);
+      });
+    }
+
+    // 700KB 초과 시: 청크 문서들을 먼저 저장한 뒤 kml_doc 헤더 문서를 업데이트하고 남는 옛 청크 삭제
+    var chunks = splitShapesIntoChunks(shapes);
+    var chunkWrites = chunks.map(function (chunkShapes, idx) {
+      var chunkRef = firestore.doc(window.db, 'users', 'currentUser', 'schedules', siteId, 'data', 'kml_chunk_' + idx);
+      return firestore.setDoc(chunkRef, {
+        chunkIndex: idx,
+        shapes: chunkShapes,
+        updatedAt: cleanDoc.updatedAt
+      });
+    });
+
+    return Promise.all(chunkWrites).then(function () {
+      var headerDoc = {
+        fileName: cleanDoc.fileName,
+        uploadedAt: cleanDoc.uploadedAt,
+        updatedAt: cleanDoc.updatedAt,
+        featureCount: cleanDoc.featureCount,
+        pointCount: cleanDoc.pointCount,
+        lineCount: cleanDoc.lineCount,
+        polygonCount: cleanDoc.polygonCount,
+        isChunked: true,
+        chunkCount: chunks.length,
+        shapes: { points: [], lines: [], polygons: [] }
+      };
+      return firestore.setDoc(kmlDocRef, headerDoc);
+    }).then(function () {
+      return cleanupOldKmlChunks(siteId, chunks.length);
+    });
+  }
+
+  function updateKmlPoint(siteId, pointIndex, newTitle, isDelete) {
+    if (!siteId || !window.firestore || !window.db) return Promise.reject(new Error('Firebase 미연결'));
+    var kmlData = _siteDataCache.kml;
+    if (!kmlData || !kmlData.shapes || !Array.isArray(kmlData.shapes.points)) {
+      return Promise.reject(new Error('KML 포인트 데이터를 찾을 수 없습니다.'));
+    }
+    if (pointIndex < 0 || pointIndex >= kmlData.shapes.points.length) {
+      return Promise.reject(new Error('유효하지 않은 포인트 인덱스입니다.'));
+    }
+    if (isDelete) {
+      kmlData.shapes.points.splice(pointIndex, 1);
+    } else {
+      kmlData.shapes.points[pointIndex].title = newTitle;
+    }
+    return writeKmlPayloadWithChunks(siteId, kmlData);
+  }
+
+  function updateKmlLineStyle(siteId, lineIndex, color, lineStyle) {
+    if (!siteId || !window.firestore || !window.db) return Promise.reject(new Error('Firebase 미연결'));
+    var kmlData = _siteDataCache.kml;
+    if (!kmlData || !kmlData.shapes || !Array.isArray(kmlData.shapes.lines)) {
+      return Promise.reject(new Error('KML 선 데이터를 찾을 수 없습니다.'));
+    }
+    if (lineIndex < 0 || lineIndex >= kmlData.shapes.lines.length) {
+      return Promise.reject(new Error('유효하지 않은 선 인덱스입니다.'));
+    }
+    var targetLine = kmlData.shapes.lines[lineIndex];
+    if (!targetLine.originalColor) {
+      targetLine.originalColor = targetLine.color || '#3b82f6';
+    }
+    if (color) targetLine.color = color;
+    if (lineStyle) targetLine.lineStyle = lineStyle;
+    return writeKmlPayloadWithChunks(siteId, kmlData);
+  }
+
   function openSiteSelectModal(payload) {
     var overlay = document.getElementById('kml-site-overlay');
     var listEl = document.getElementById('kml-site-list');
@@ -556,11 +878,14 @@
   function saveKmlForSite(siteId, payload) {
     var s = getState();
     if (!siteId || !payload) return;
+    if (!window.firestore || !window.db) {
+      alert('Firebase 연결이 되지 않았습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.');
+      return;
+    }
     var firestore = window.firestore;
-    var kmlDocRef = firestore.doc(window.db, 'users', 'currentUser', 'schedules', siteId, 'data', 'kml_doc');
     var siteRef = firestore.doc(window.db, 'users', 'currentUser', 'schedules', siteId);
 
-    firestore.setDoc(kmlDocRef, payload).then(function () {
+    writeKmlPayloadWithChunks(siteId, payload).then(function () {
       var avgLat = 0, avgLng = 0, count = 0;
       if (payload.shapes) {
         var shapes = payload.shapes;
@@ -594,10 +919,10 @@
       return Promise.resolve();
     }).then(function () {
       if (payload.manualMarkersFromKml && payload.manualMarkersFromKml.length) {
-        MWMAP.manualMarker.saveManualMarkersForSite(siteId, payload.manualMarkersFromKml);
+        MWMAP.manualMarker.saveManualMarkersForSite(siteId, payload.manualMarkersFromKml, { skipFocus: true });
       }
       if (payload.manualRoutesFromKml && payload.manualRoutesFromKml.length) {
-        MWMAP.manualRoute.saveManualRouteForSite(siteId, payload.manualRoutesFromKml);
+        MWMAP.manualRoute.saveManualRouteForSite(siteId, payload.manualRoutesFromKml, { skipFocus: true });
       }
       closeSiteSelectModal();
       if (MWMAP.sites && typeof MWMAP.sites.showSyncSuccessBadge === 'function') {
@@ -631,7 +956,8 @@
       var manualMarkers = parsed.manualMarkers || [];
       var manualRoutes = parsed.manualRoutes || [];
       var total = shapes.points.length + shapes.lines.length + shapes.polygons.length;
-      if (!total) {
+      var totalAll = total + manualMarkers.length + manualRoutes.length;
+      if (!totalAll) {
         alert('표시할 수 있는 객체가 없습니다.');
         return;
       }
@@ -649,18 +975,15 @@
 
       try {
         var previewObj = { shapes: shapes, manualMarkers: manualMarkers, manualRoutes: manualRoutes };
-        var jsonStr = JSON.stringify(previewObj);
-        var byteSize;
-        if (window.TextEncoder) {
-          byteSize = new TextEncoder().encode(jsonStr).length;
-        } else {
-          byteSize = jsonStr.length * 2;
-        }
+        var byteSize = getUtf8ByteSize(previewObj);
         var kb = byteSize / 1024;
+        var chunkNotice = byteSize > KML_SINGLE_DOC_LIMIT_BYTES
+          ? '(대용량 도면 자동 분할 업로드 적용됨)'
+          : '(단일 문서 초고속 업로드)';
         var msg =
-          '이 KML에서 추출된 요약 데이터의 예상 크기: ' +
+          '이 KML에서 추출된 도면 데이터의 크기: ' +
           kb.toFixed(1) + ' KB\n' +
-          '(Firestore 문서 한도: 약 1024 KB)\n\n' +
+          chunkNotice + '\n\n' +
           '계속해서 업로드를 진행합니다.';
         alert(msg);
       } catch (e) {
@@ -803,8 +1126,8 @@
                 MWMAP.sites.showSyncSuccessBadge();
               }
               MWMAP.mapRenderer.closePhotoModal();
-              if (s.selectedSiteId && MWMAP.kmlImport && typeof MWMAP.kmlImport.focusSite === 'function') {
-                MWMAP.kmlImport.focusSite(s.selectedSiteId, { keepZoom: true });
+              if (s.selectedSiteId && MWMAP.manualMarker && typeof MWMAP.manualMarker.refreshManualMarkersOnly === 'function') {
+                MWMAP.manualMarker.refreshManualMarkersOnly(s.latestData, s.selectedSiteId);
               }
             }).catch(function (err) {
               console.error('로컬 사진 삭제 실패:', err);
@@ -846,6 +1169,8 @@
     },
     focusSite: focusSite,
     clearActiveSite: clearActiveSite,
+    updateKmlPoint: updateKmlPoint,
+    updateKmlLineStyle: updateKmlLineStyle,
     getSelectedSiteId: function () { return getState().selectedSiteId; }
   };
 })(window.MWMAP);

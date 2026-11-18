@@ -39,6 +39,17 @@
     if (overlay) overlay.classList.remove('show');
   }
 
+  // AutoLISP JSON 파서 안전 문자열 변환 (큰따옴표, 대괄호, 줄바꿈 치환)
+  function sanitizeLspText(str) {
+    if (!str) return '';
+    return String(str)
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/"/g, "'")
+      .replace(/\[/g, '(')
+      .replace(/\]/g, ')')
+      .trim();
+  }
+
   // ============================================================
   // Base64 → Blob 변환
   // ============================================================
@@ -54,31 +65,39 @@
   }
 
   // ============================================================
-  // Firestore에서 사진/마커 데이터 수집
+  // Firestore 및 로컬 내부메모리에서 사진/마커 데이터 통합 수집
   // ============================================================
   function collectSiteData(siteId) {
     return new Promise(function (resolve, reject) {
-      if (!window.firestore || !window.db) {
-        reject(new Error('Firebase 연결이 되지 않았습니다.'));
-        return;
+      var localPromise = (MWMAP.localFs && typeof MWMAP.localFs.getLocalMarkersForSite === 'function')
+        ? MWMAP.localFs.getLocalMarkersForSite(siteId).catch(function () { return []; })
+        : Promise.resolve([]);
+
+      var firestorePromise;
+      if (window.firestore && window.db) {
+        var fs = window.firestore;
+        var siteRef = fs.doc(window.db, 'users', 'currentUser', 'schedules', siteId);
+        var photosColRef = fs.collection(window.db, 'users', 'currentUser', 'schedules', siteId, 'photos');
+        firestorePromise = Promise.all([
+          fs.getDoc(siteRef),
+          fs.getDocs(photosColRef)
+        ]);
+      } else {
+        firestorePromise = Promise.resolve([null, null]);
       }
-      var fs = window.firestore;
 
-      // 현장명 가져오기
-      var siteRef = fs.doc(window.db, 'users', 'currentUser', 'schedules', siteId);
-      var photosColRef = fs.collection(window.db, 'users', 'currentUser', 'schedules', siteId, 'photos');
-
-      Promise.all([
-        fs.getDoc(siteRef),
-        fs.getDocs(photosColRef)
-      ]).then(function (results) {
+      Promise.all([firestorePromise, localPromise]).then(function (allResults) {
+        var results = allResults[0] || [null, null];
+        var localList = allResults[1] || [];
         var siteSnap = results[0];
         var photosSnap = results[1];
 
-        var siteName = '현장';
+        var siteName = (MWMAP.sites && typeof MWMAP.sites.getSiteTitle === 'function')
+          ? MWMAP.sites.getSiteTitle(siteId)
+          : '현장';
         if (siteSnap && siteSnap.exists && siteSnap.exists()) {
           var siteData = siteSnap.data() || {};
-          siteName = siteData.title || siteData.name || siteId;
+          siteName = siteData.title || siteData.name || siteName || siteId;
         }
 
         var photos = [];
@@ -105,6 +124,27 @@
                 lng: d.lng,
                 title: d.title || '',
                 description: d.description || ''
+              });
+            }
+          });
+        }
+
+        // 로컬 내부메모리 사진 병합 (base64Data 또는 경량 메타데이터 모두 지원)
+        if (Array.isArray(localList)) {
+          localList.forEach(function (item) {
+            if (!item || typeof item.lat !== 'number' || typeof item.lng !== 'number') return;
+            if (item.isPhoto && (item.base64Data || item.fileName)) {
+              photos.push({
+                id: item.id,
+                lat: item.lat,
+                lng: item.lng,
+                title: item.title || '',
+                description: item.description || '',
+                base64Data: item.base64Data || null,
+                fileName: item.fileName || '',
+                isLocalFs: !!item.isLocalFs,
+                siteId: item.siteId || siteId,
+                siteName: item.siteName || siteName
               });
             }
           });
@@ -494,82 +534,104 @@
       }
 
       var zip = new JSZip();
-      var photoEntries = [];
+      var photoEntriesByIdx = new Array(data.photos.length);
+      var usedFileNames = {};
       var textEntries = [];
 
-      // 사진 처리: 좌표 변환 + JPEG 파일 생성
-      data.photos.forEach(function (photo, idx) {
-        var coord = proj4('EPSG:4326', epsgCode, [photo.lng, photo.lat]);
-        var fileName = 'photo_' + String(idx + 1).padStart(3, '0') + '.jpg';
-        var blob = base64ToBlob(photo.base64Data);
-        zip.file(fileName, blob);
-
-        photoEntries.push({
-          fileName: fileName,
-          x: Math.round(coord[0] * 100) / 100,
-          y: Math.round(coord[1] * 100) / 100,
-          memo: photo.description || ''
-        });
-      });
-
-      // 마커(텍스트) 처리: 좌표 변환
-      data.markers.forEach(function (marker) {
-        var coord = proj4('EPSG:4326', epsgCode, [marker.lng, marker.lat]);
-        textEntries.push({
-          x: Math.round(coord[0] * 100) / 100,
-          y: Math.round(coord[1] * 100) / 100,
-          text: marker.title || '',
-          description: marker.description || ''
-        });
-      });
-
-      // 메타데이터 JSON
-      var metadata = {
-        siteName: data.siteName,
-        siteId: data.siteId,
-        crs: epsgCode,
-        photos: photoEntries,
-        texts: textEntries,
-        exportedAt: new Date().toISOString()
-      };
-
-      var jsonStr = JSON.stringify(metadata, null, 2);
-      var baseName = (data.siteName || 'nwmap').replace(/[\\/:*?"<>|]/g, '_');
-      zip.file(baseName + '_metadata.json', jsonStr);
-
-      // AutoLISP 스크립트 포함
-      zip.file('NInsertPhotos.lsp', getLspContent());
-
-      // ZIP 생성 및 다운로드
-      return zip.generateAsync({ type: 'blob' }).then(function (zipBlob) {
-        var zipName = baseName + '_photos.zip';
-
-        // File System Access API (데스크탑 Chrome/Edge)
-        if (typeof window.showSaveFilePicker === 'function') {
-          return window.showSaveFilePicker({
-            suggestedName: zipName,
-            types: [{
-              description: 'ZIP 파일',
-              accept: { 'application/zip': ['.zip'] }
-            }]
-          }).then(function (handle) {
-            return handle.createWritable();
-          }).then(function (writable) {
-            return writable.write(zipBlob).then(function () {
-              return writable.close();
-            });
-          }).then(function () {
-            alert('내보내기 완료! (' + photoEntries.length + '장 사진, ' + textEntries.length + '개 텍스트)');
-          }).catch(function (err) {
-            // 사용자가 취소한 경우
-            if (err.name === 'AbortError') return;
-            // 폴백: 일반 다운로드
-            fallbackDownload(zipBlob, zipName, photoEntries.length, textEntries.length);
-          });
-        } else {
-          // 폴백: 일반 다운로드
-          fallbackDownload(zipBlob, zipName, photoEntries.length, textEntries.length);
+      function getUniqueZipFileName(rawName, idx) {
+        var name = rawName || ('photo_' + String(idx + 1).padStart(3, '0') + '.jpg');
+        if (!usedFileNames[name]) {
+          usedFileNames[name] = 1;
+          return name;
         }
+        var count = usedFileNames[name]++;
+        var dotIdx = name.lastIndexOf('.');
+        if (dotIdx > 0) {
+          return name.slice(0, dotIdx) + '_' + count + name.slice(dotIdx);
+        }
+        return name + '_' + count;
+      }
+
+      // 사진 처리: 좌표 변환 + JPEG 파일 생성 (원래 순서 유지 및 파일명 중복 방지)
+      var photoJobs = data.photos.map(function (photo, idx) {
+        var fileName = getUniqueZipFileName(photo.fileName, idx);
+        var blobPromise = photo.base64Data
+          ? Promise.resolve(base64ToBlob(photo.base64Data))
+          : (MWMAP.localFs && typeof MWMAP.localFs.loadPhotoBlob === 'function'
+              ? MWMAP.localFs.loadPhotoBlob(photo)
+              : Promise.resolve(null));
+
+        return blobPromise.then(function (blob) {
+          if (!blob) return;
+          var coord = proj4('EPSG:4326', epsgCode, [photo.lng, photo.lat]);
+          zip.file(fileName, blob);
+          photoEntriesByIdx[idx] = {
+            fileName: fileName,
+            x: Math.round(coord[0] * 100) / 100,
+            y: Math.round(coord[1] * 100) / 100,
+            memo: sanitizeLspText(photo.description)
+          };
+        });
+      });
+
+      return Promise.all(photoJobs).then(function () {
+        var photoEntries = photoEntriesByIdx.filter(function (entry) { return !!entry; });
+        // 마커(텍스트) 처리: 좌표 변환
+        data.markers.forEach(function (marker) {
+          var coord = proj4('EPSG:4326', epsgCode, [marker.lng, marker.lat]);
+          textEntries.push({
+            x: Math.round(coord[0] * 100) / 100,
+            y: Math.round(coord[1] * 100) / 100,
+            text: sanitizeLspText(marker.title),
+            description: sanitizeLspText(marker.description)
+          });
+        });
+
+        // 메타데이터 JSON
+        var metadata = {
+          siteName: data.siteName,
+          siteId: data.siteId,
+          crs: epsgCode,
+          photos: photoEntries,
+          texts: textEntries,
+          exportedAt: new Date().toISOString()
+        };
+
+        var jsonStr = JSON.stringify(metadata, null, 2);
+        var baseName = (data.siteName || 'nwmap').replace(/[\\/:*?"<>|]/g, '_');
+        zip.file(baseName + '_metadata.json', jsonStr);
+
+        // AutoLISP 스크립트 포함
+        zip.file('NInsertPhotos.lsp', getLspContent());
+
+        // ZIP 생성 및 다운로드
+        return zip.generateAsync({ type: 'blob' }).then(function (zipBlob) {
+          var zipName = baseName + '_photos.zip';
+
+          // File System Access API (데스크탑 Chrome/Edge)
+          if (typeof window.showSaveFilePicker === 'function') {
+            return window.showSaveFilePicker({
+              suggestedName: zipName,
+              types: [{
+                description: 'ZIP 파일',
+                accept: { 'application/zip': ['.zip'] }
+              }]
+            }).then(function (handle) {
+              return handle.createWritable();
+            }).then(function (writable) {
+              return writable.write(zipBlob).then(function () {
+                return writable.close();
+              });
+            }).then(function () {
+              alert('내보내기 완료! (' + photoEntries.length + '장 사진, ' + textEntries.length + '개 텍스트)');
+            }).catch(function (err) {
+              if (err.name === 'AbortError') return;
+              fallbackDownload(zipBlob, zipName, photoEntries.length, textEntries.length);
+            });
+          } else {
+            fallbackDownload(zipBlob, zipName, photoEntries.length, textEntries.length);
+          }
+        });
       });
     }).catch(function (err) {
       console.error('사진 내보내기 실패:', err);
@@ -642,7 +704,8 @@
   MWMAP.photoExport = {
     exportPhotosForCAD: exportPhotosForCAD,
     showCrsSelectModal: showCrsSelectModal,
-    hideCrsSelectModal: hideCrsSelectModal
+    hideCrsSelectModal: hideCrsSelectModal,
+    getLspContent: getLspContent
   };
 
 })(window.MWMAP || (window.MWMAP = {}));

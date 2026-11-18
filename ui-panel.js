@@ -11,12 +11,36 @@
     var titleEl = document.getElementById('project-panel-title');
 
     function forceReload() {
-      try {
-        var url = new URL(window.location.href);
-        url.searchParams.set('_nocache', Date.now());
-        window.location.href = url.toString();
-      } catch (e) {
-        window.location.reload(true);
+      function navigateFresh() {
+        try {
+          var url = new URL(window.location.href);
+          url.searchParams.set('_nocache', Date.now());
+          window.location.replace(url.toString());
+        } catch (e) {
+          window.location.reload(true);
+        }
+      }
+
+      var tasks = [];
+      if (window.caches && typeof window.caches.keys === 'function') {
+        tasks.push(
+          window.caches.keys().then(function (keys) {
+            return Promise.all(keys.map(function (k) { return window.caches.delete(k); }));
+          }).catch(function () {})
+        );
+      }
+      if (navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
+        tasks.push(
+          navigator.serviceWorker.getRegistrations().then(function (regs) {
+            return Promise.all(regs.map(function (r) { return r.update().catch(function () {}); }));
+          }).catch(function () {})
+        );
+      }
+
+      if (tasks.length) {
+        Promise.all(tasks).then(navigateFresh, navigateFresh);
+      } else {
+        navigateFresh();
       }
     }
 

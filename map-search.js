@@ -183,9 +183,9 @@
           }
         });
 
-        var infoContent = '<div style="padding:12px; max-width:280px; font-family:sans-serif;">' +
-          '<div style="font-weight:700; margin-bottom:6px;">' + escapeHtml(name) + '</div>' +
-          (address ? '<div style="font-size:13px; color:#6b7280;">' + escapeHtml(address) + '</div>' : '') +
+        var infoContent = '<div style="padding:12px; max-width:260px; font-family:sans-serif; color:#f1f5f9;">' +
+          '<div style="font-weight:700; margin-bottom:4px;">' + escapeHtml(name) + '</div>' +
+          (address ? '<div style="font-size:13px; color:#94a3b8;">' + escapeHtml(address) + '</div>' : '') +
           '</div>';
         var infoWindow = new google.maps.InfoWindow({ content: infoContent });
 

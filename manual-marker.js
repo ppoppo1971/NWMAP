@@ -30,6 +30,10 @@
 
   var _renderedLocalMarkerKeys = {};
 
+  function clearLocalMarkerCache() {
+    _renderedLocalMarkerKeys = {};
+  }
+
   /**
    * 로컬 내부메모리에 저장된 사진 마커들을 지도에 렌더링
    */
@@ -44,6 +48,7 @@
         if (!mm || typeof mm.lat !== 'number' || typeof mm.lng !== 'number') return;
         var key = String(selectedSiteId) + '_' + String(mm.id || idx);
         if (_renderedLocalMarkerKeys[key]) return;
+        mm.__siteId = selectedSiteId;
 
         var mPos = { lat: mm.lat, lng: mm.lng };
         var m = new google.maps.Marker({
@@ -60,7 +65,14 @@
           title: mm.title || (mm.fileName || '내부저장 사진')
         });
         _renderedLocalMarkerKeys[key] = m;
-        m.addListener('click', function () {
+        m.addListener('click', function (event) {
+          if (MWMAP.manualRoute && typeof MWMAP.manualRoute.handleOverlayClickDuringMode === 'function' &&
+              MWMAP.manualRoute.handleOverlayClickDuringMode(event, mPos)) return;
+          if (getState().isManualRouteMode || getState().isMeasureMode) return;
+          if (window.MWMAP && window.MWMAP._skipOverlayClickOnce) {
+            window.MWMAP._skipOverlayClickOnce = false;
+            return;
+          }
           if (MWMAP.mapRenderer && typeof MWMAP.mapRenderer.openPhotoModal === 'function') {
             MWMAP.mapRenderer.openPhotoModal(mm);
           }
@@ -108,8 +120,10 @@
       });
       m.__manualMeta = { siteId: selectedSiteId, index: idx };
 
-      m.addListener('click', function () {
-        if (getState().isManualRouteMode) return;
+      m.addListener('click', function (event) {
+        if (MWMAP.manualRoute && typeof MWMAP.manualRoute.handleOverlayClickDuringMode === 'function' &&
+            MWMAP.manualRoute.handleOverlayClickDuringMode(event, mPos)) return;
+        if (getState().isManualRouteMode || getState().isMeasureMode) return;
         if (window.MWMAP && window.MWMAP._skipOverlayClickOnce) {
           window.MWMAP._skipOverlayClickOnce = false;
           return;
@@ -123,7 +137,7 @@
 
         var idSuffix = String(meta.siteId) + '_' + String(meta.index);
         var titleText = cur.title || '';
-        
+
         // 사진인 경우 전체화면 모달 호출
         if (cur.isPhoto) {
           if (MWMAP.mapRenderer && typeof MWMAP.mapRenderer.openPhotoModal === 'function') {
@@ -132,19 +146,22 @@
           return;
         }
 
+        var safeTitle = (MWMAP.mapRenderer && typeof MWMAP.mapRenderer.escapeHtml === 'function')
+          ? MWMAP.mapRenderer.escapeHtml(titleText || '')
+          : (titleText || '').replace(/"/g, '&quot;');
         var html =
-          '<div style="padding:12px;max-width:280px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;">' +
-          '<div style="margin-bottom:6px;">' +
-          '<label style="display:block;font-size:12px;color:#4b5563;margin-bottom:2px;">새 제목</label>' +
+          '<div style="padding:12px;max-width:260px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:#f1f5f9;">' +
+          '<div style="margin-bottom:8px;">' +
+          '<label style="display:block;font-size:12px;color:#94a3b8;margin-bottom:4px;">새 제목</label>' +
           '<input id="manual-marker-title-' + idSuffix + '" type="text" ' +
-          'style="width:100%;box-sizing:border-box;padding:6px 8px;font-size:13px;border:1px solid #e5e7eb;border-radius:6px;" ' +
-          'value="' + (titleText || '') + '">' +
+          'style="width:100%;box-sizing:border-box;padding:7px 9px;font-size:13px;background:#1e293b;color:#f1f5f9;border:1px solid #334155;border-radius:8px;" ' +
+          'value="' + safeTitle + '">' +
           '</div>' +
           '<div style="display:flex;gap:6px;">' +
           '<button id="manual-marker-save-' + idSuffix + '" ' +
-          'style="flex:1;padding:8px 10px;border:none;border-radius:6px;background:linear-gradient(135deg,#3b82f6,#2563eb);color:#fff;font-size:13px;font-weight:500;cursor:pointer;">저장</button>' +
+          'style="flex:1;padding:8px 10px;border:none;border-radius:8px;background:#0284c7;color:#fff;font-size:13px;font-weight:600;cursor:pointer;">저장</button>' +
           '<button id="manual-marker-delete-' + idSuffix + '" ' +
-          'style="flex:1;padding:8px 10px;border:none;border-radius:6px;background:#ef4444;color:#fff;font-size:13px;font-weight:500;cursor:pointer;">삭제</button>' +
+          'style="flex:1;padding:8px 10px;border:none;border-radius:8px;background:#ef4444;color:#fff;font-size:13px;font-weight:600;cursor:pointer;">삭제</button>' +
           '</div>' +
           '</div>';
 
@@ -219,11 +236,32 @@
     });
   }
 
-  function saveManualMarkersForSite(siteId, markers) {
+  /**
+   * KML 도면이나 경로는 그대로 유지하고 수동/사진 마커만 부분 갱신 (깜빡임 방지)
+   */
+  function refreshManualMarkersOnly(data, selectedSiteId) {
+    var s = getState();
+    var targetSiteId = selectedSiteId || s.selectedSiteId;
+    if (!targetSiteId) return;
+
+    s.renderedManualMarkers.forEach(function (m) {
+      if (m && m.setMap) m.setMap(null);
+    });
+    s.renderedManualMarkers = [];
+    _renderedLocalMarkerKeys = {};
+
+    renderManualMarkers(data || s.latestData, targetSiteId);
+  }
+
+  function saveManualMarkersForSite(siteId, markers, options) {
     var s = getState();
     if (!siteId || !markers || !markers.length) return;
+    if (!window.firestore || !window.db) {
+      alert('Firebase 연결이 되지 않았습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.');
+      return;
+    }
+    var skipFocus = options && options.skipFocus;
     var firestore = window.firestore;
-    var photosColRef = firestore.collection(window.db, 'users', 'currentUser', 'schedules', siteId, 'photos');
     var siteRef = firestore.doc(window.db, 'users', 'currentUser', 'schedules', siteId);
 
     var savePromises = markers.map(function (marker) {
@@ -254,27 +292,13 @@
       if (MWMAP.sites && typeof MWMAP.sites.showSyncSuccessBadge === 'function') {
         MWMAP.sites.showSyncSuccessBadge();
       }
-      s.renderedManualMarkers.forEach(function (m) {
-        if (m && m.setMap) m.setMap(null);
-      });
-      s.renderedManualMarkers = [];
-      _renderedLocalMarkerKeys = {};
-      s.manualMarkersTemp = [];
-      s.isManualMarkerMode = false;
-      if (s.mapClickManualListener && google && google.maps && google.maps.event) {
-        google.maps.event.removeListener(s.mapClickManualListener);
-        s.mapClickManualListener = null;
+      if (!skipFocus && s.selectedSiteId !== siteId) {
+        s.selectedSiteId = siteId;
+        if (MWMAP.kmlImport && typeof MWMAP.kmlImport.focusSite === 'function') {
+          MWMAP.kmlImport.focusSite(siteId, { keepZoom: true });
+        }
       }
-      var markerBtn = document.getElementById('add-marker-btn');
-      if (markerBtn) {
-        markerBtn.textContent = '마커추가';
-        markerBtn.style.background = '';
-        markerBtn.style.color = '';
-      }
-      s.selectedSiteId = siteId;
-      if (MWMAP.kmlImport && typeof MWMAP.kmlImport.focusSite === 'function') {
-        MWMAP.kmlImport.focusSite(siteId, { keepZoom: true });
-      }
+      // 이미 활성화된 현장이면 onSnapshot(photos)이 마커만 즉시 부분 갱신함
     }).catch(function (err) {
       console.error('수동 마커 저장 실패:', err);
       alert('마커 데이터를 저장하는 데 실패했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.');
@@ -311,6 +335,8 @@
   MWMAP.manualMarker = {
     renderManualMarkers: renderManualMarkers,
     renderLocalMarkers: renderLocalMarkers,
+    refreshManualMarkersOnly: refreshManualMarkersOnly,
+    clearLocalMarkerCache: clearLocalMarkerCache,
     saveManualMarkersForSite: saveManualMarkersForSite,
     openSiteSelectModalForManualMarkers: openSiteSelectModalForManualMarkers
   };

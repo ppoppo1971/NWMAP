@@ -145,15 +145,39 @@
     }
   }
 
+  var _previewInfoWindow = null;
+  var _dataClickListener = null;
+
+  function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function clearKmlPreview() {
+    var map = MWMAP.map;
+    if (_previewInfoWindow) {
+      _previewInfoWindow.close();
+      _previewInfoWindow = null;
+    }
+    if (map && map.data) {
+      map.data.forEach(function (feature) {
+        map.data.remove(feature);
+      });
+    }
+  }
+
   function displayKmlOnMap(geoJson) {
     var map = MWMAP.map;
     var S = MWMAP._state;
     if (!map) return;
 
     // 기존 Data Layer 비우기
-    map.data.forEach(function (feature) {
-      map.data.remove(feature);
-    });
+    clearKmlPreview();
 
     var added = map.data.addGeoJson(geoJson);
     S.latestGeoJson = geoJson;
@@ -175,9 +199,12 @@
       };
     });
 
-    // 클릭 시 정보창
-    var currentInfoWindow = null;
-    map.data.addListener('click', function (event) {
+    // 클릭 시 정보창 (중복 리스너 방지 + XSS 방지)
+    if (_dataClickListener && google && google.maps && google.maps.event) {
+      google.maps.event.removeListener(_dataClickListener);
+      _dataClickListener = null;
+    }
+    _dataClickListener = map.data.addListener('click', function (event) {
       if (window.MWMAP && window.MWMAP._skipOverlayClickOnce) {
         window.MWMAP._skipOverlayClickOnce = false;
         return;
@@ -186,23 +213,23 @@
       var name = feature.getProperty('name') || '이름 없음';
       var description = feature.getProperty('description') || '';
       var html =
-        '<div style="padding:12px;max-width:280px;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',sans-serif;">' +
-        '<div style="font-weight:700;margin-bottom:6px;">' + name + '</div>';
+        '<div style="padding:12px;max-width:280px;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',sans-serif;color:#f1f5f9;">' +
+        '<div style="font-weight:700;margin-bottom:6px;">' + escapeHtml(name) + '</div>';
       if (description) {
-        html += '<div style="font-size:13px;color:#6b7280;line-height:1.4;">' + description + '</div>';
+        html += '<div style="font-size:13px;color:#94a3b8;line-height:1.4;">' + escapeHtml(description) + '</div>';
       }
       html += '</div>';
 
-      if (currentInfoWindow) {
-        currentInfoWindow.close();
+      if (_previewInfoWindow) {
+        _previewInfoWindow.close();
       }
-      currentInfoWindow = new google.maps.InfoWindow({
+      _previewInfoWindow = new google.maps.InfoWindow({
         content: html,
         position: event.latLng,
         maxWidth: 320,
         disableAutoPan: true
       });
-      currentInfoWindow.open(map);
+      _previewInfoWindow.open(map);
     });
 
     // 화면 범위 맞추기
@@ -318,6 +345,7 @@
     loadKmlTextFromFile: loadKmlTextFromFile,
     parseKmlToGeoJson: parseKmlToGeoJson,
     buildShapesFromGeoJson: buildShapesFromGeoJson,
-    displayKmlOnMap: displayKmlOnMap
+    displayKmlOnMap: displayKmlOnMap,
+    clearKmlPreview: clearKmlPreview
   };
 })(window.MWMAP);

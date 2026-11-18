@@ -130,6 +130,15 @@
           }
         } else if (change.type === 'removed') {
           _cachedSchedules = _cachedSchedules.filter(function (s) { return s.id !== id; });
+          // 다른 기기에서 현장을 삭제한 경우에도 로컬 IndexedDB 기록 정리 및 현재 열려있는 현장 화면 즉시 닫기
+          if (window.MWMAP && window.MWMAP.localFs && typeof window.MWMAP.localFs.deleteLocalSiteRecord === 'function') {
+            window.MWMAP.localFs.deleteLocalSiteRecord(id);
+          }
+          if (window.MWMAP && window.MWMAP.kmlImport && typeof window.MWMAP.kmlImport.getSelectedSiteId === 'function') {
+            if (window.MWMAP.kmlImport.getSelectedSiteId() === id && typeof window.MWMAP.kmlImport.clearActiveSite === 'function') {
+              window.MWMAP.kmlImport.clearActiveSite();
+            }
+          }
         }
       });
 
@@ -318,6 +327,9 @@
     }).then(function () {
       closeEditSiteModal();
       showSyncSuccessBadge();
+      if (window.MWMAP && window.MWMAP.localFs && typeof window.MWMAP.localFs.deleteLocalSiteRecord === 'function') {
+        window.MWMAP.localFs.deleteLocalSiteRecord(siteId);
+      }
       // 삭제된 현장이 활성화 상태였다면 지도 정리
       if (window.MWMAP && window.MWMAP.kmlImport && typeof window.MWMAP.kmlImport.clearActiveSite === 'function') {
         window.MWMAP.kmlImport.clearActiveSite();

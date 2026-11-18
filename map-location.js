@@ -7,26 +7,50 @@
  */
 (function (MWMAP) {
   var currentLocationMarker = null;
+  var currentAccuracyCircle = null;
   var currentLocationClickListener = null;
 
+  var GPS_ICON_SVG =
+    '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<circle cx="12" cy="12" r="5"></circle>' +
+    '<circle cx="12" cy="12" r="1.5" fill="currentColor"></circle>' +
+    '<line x1="12" y1="2" x2="12" y2="5"></line>' +
+    '<line x1="12" y1="19" x2="12" y2="22"></line>' +
+    '<line x1="2" y1="12" x2="5" y2="12"></line>' +
+    '<line x1="19" y1="12" x2="22" y2="12"></line>' +
+    '</svg>';
+
   function getLocationMarkerIcon(isMobile) {
-    var size = isMobile ? 28 : 32;
-    var half = size / 2;
-    var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="' + size + '" height="' + size + '">' +
-      '<text x="12" y="20" font-family="Arial, sans-serif" font-size="24" text-anchor="middle" fill="#FF0000">📌</text>' +
-      '</svg>';
     return {
-      url: 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg),
-      scaledSize: new google.maps.Size(size, size),
-      anchor: new google.maps.Point(half, half)
+      path: google.maps.SymbolPath.CIRCLE,
+      scale: isMobile ? 7.5 : 8.5,
+      fillColor: '#1a73e8',
+      fillOpacity: 1,
+      strokeColor: '#ffffff',
+      strokeWeight: 2.5
     };
+  }
+
+  function clearLocationOverlays() {
+    if (currentLocationMarker) {
+      currentLocationMarker.setMap(null);
+      currentLocationMarker = null;
+    }
+    if (currentAccuracyCircle) {
+      currentAccuracyCircle.setMap(null);
+      currentAccuracyCircle = null;
+    }
+    if (currentLocationClickListener) {
+      google.maps.event.removeListener(currentLocationClickListener);
+      currentLocationClickListener = null;
+    }
   }
 
   function clearLocationUI() {
     var btn = document.getElementById('location-btn');
     if (btn) {
       btn.classList.remove('loading');
-      btn.textContent = '📌';
+      btn.innerHTML = GPS_ICON_SVG;
     }
   }
 
@@ -44,17 +68,10 @@
         return;
       }
 
-      if (currentLocationMarker) {
-        currentLocationMarker.setMap(null);
-        currentLocationMarker = null;
-      }
-      if (currentLocationClickListener) {
-        google.maps.event.removeListener(currentLocationClickListener);
-        currentLocationClickListener = null;
-      }
+      clearLocationOverlays();
 
       btn.classList.add('loading');
-      btn.textContent = '로딩중...';
+      btn.textContent = '...';
 
       navigator.geolocation.getCurrentPosition(
         function (pos) {
@@ -62,6 +79,19 @@
           var lng = pos.coords.longitude;
           var accuracy = pos.coords.accuracy;
           var position = { lat: lat, lng: lng };
+
+          currentAccuracyCircle = new google.maps.Circle({
+            map: map,
+            center: position,
+            radius: Math.max(accuracy || 20, 10),
+            fillColor: '#1a73e8',
+            fillOpacity: 0.16,
+            strokeColor: '#1a73e8',
+            strokeOpacity: 0.35,
+            strokeWeight: 1,
+            clickable: false,
+            zIndex: 999
+          });
 
           currentLocationMarker = new google.maps.Marker({
             map: map,
@@ -76,16 +106,7 @@
           var z = map.getZoom();
           if (typeof z === 'number') map.setZoom(Math.max(z, 15));
 
-          currentLocationClickListener = map.addListener('click', function () {
-            if (currentLocationMarker) {
-              currentLocationMarker.setMap(null);
-              currentLocationMarker = null;
-            }
-            if (currentLocationClickListener) {
-              google.maps.event.removeListener(currentLocationClickListener);
-              currentLocationClickListener = null;
-            }
-          });
+          currentLocationClickListener = map.addListener('click', clearLocationOverlays);
 
           clearLocationUI();
         },

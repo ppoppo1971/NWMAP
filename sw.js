@@ -1,5 +1,5 @@
-// WOORI MAP Service Worker (PWA 지원 및 네트워크 우선 캐싱)
-const CACHE_NAME = 'mwmap-cache-v1';
+// WOORI MAP Service Worker (PWA 지원 및 Stale-While-Revalidate 초고속 캐싱)
+const CACHE_NAME = 'mwmap-cache-v7';
 
 // 설치 시 즉시 활성화
 self.addEventListener('install', (event) => {
@@ -35,22 +35,28 @@ self.addEventListener('fetch', (event) => {
     return; // 브라우저 기본 네트워크 처리
   }
 
-  // 2. 앱 자체의 정적 파일(HTML, JS, CSS, 아이콘 등):
-  //    항상 네트워크에서 최신 버전을 먼저 가져오고, 네트워크가 끊겼을 때만 캐시를 사용합니다.
+  // 2. 타이틀 터치 강제 새로고침(_nocache) 요청은 네트워크에서 직접 최신 버전 수신
+  if (url.searchParams.has('_nocache')) {
+    event.respondWith(
+      fetch(event.request, { cache: 'no-store' }).catch(() => caches.match('./index.html'))
+    );
+    return;
+  }
+
+  // 3. 앱 자체의 정적 파일(HTML, JS, CSS, 아이콘 등):
+  //    Stale-While-Revalidate: 캐시에서 0.01초 만에 즉시 먼저 띄우고, 백그라운드에서 최신 파일로 자동 갱신합니다.
   event.respondWith(
-    fetch(event.request)
-      .then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
-          const responseToCache = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, responseToCache);
-          });
-        }
-        return networkResponse;
-      })
-      .catch(() => {
-        // 오프라인 상태일 때 캐시된 파일 제공
-        return caches.match(event.request);
-      })
+    caches.open(CACHE_NAME).then((cache) => {
+      return cache.match(event.request).then((cachedResponse) => {
+        const networkFetch = fetch(event.request, { cache: 'no-cache' }).then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+            cache.put(event.request, networkResponse.clone());
+          }
+          return networkResponse;
+        }).catch(() => cachedResponse);
+
+        return cachedResponse || networkFetch;
+      });
+    })
   );
 });

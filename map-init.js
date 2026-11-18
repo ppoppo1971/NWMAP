@@ -87,6 +87,7 @@
     var longPressTriggered = false;
     var LONG_PRESS_DURATION = 600; // ms
     var longPressStartClient = null; // pointer down 시 화면 좌표
+    var lastInputWasTouch = false;
 
     function clearLongPressTimer() {
       if (longPressTimer) {
@@ -152,6 +153,7 @@
       if (e.type === 'mousedown' && e.button === 2) return;
       // 멀티터치는 롱프레스에서 제외
       if (e.type === 'touchstart' && e.touches && e.touches.length !== 1) return;
+      lastInputWasTouch = (e.type === 'touchstart');
 
       var clientX, clientY;
       if (e.type === 'touchstart') {
@@ -195,10 +197,9 @@
     mapEl.addEventListener('mouseup', handlePointerUpOrCancel, true);
     mapEl.addEventListener('touchend', handlePointerUpOrCancel, true);
     mapEl.addEventListener('touchcancel', handlePointerUpOrCancel, true);
-    // 모바일 롱프레스 시 브라우저 기본 컨텍스트 메뉴(돋보기/복사 등) 억제
+    // 모바일 롱프레스 시 브라우저 기본 컨텍스트 메뉴(돋보기/복사 등) 억제 (터치 입력일 때만)
     mapEl.addEventListener('contextmenu', function (e) {
-      // 터치 디바이스에서 발생하는 롱프레스 contextmenu 방지
-      if (e.pointerType === 'touch' || 'ontouchstart' in window) {
+      if (e.pointerType === 'touch' || lastInputWasTouch) {
         e.preventDefault();
       }
     });

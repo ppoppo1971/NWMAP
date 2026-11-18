@@ -20,6 +20,7 @@
 
   var _dbPromise = null;
   var _baseDirHandle = null;
+  var _writeQueue = Promise.resolve();
   var _storageMode = localStorage.getItem('nwmap_photo_storage_mode') || 'firebase';
   var _crs = localStorage.getItem('nwmap_photo_crs') || 'EPSG:5186';
   var _baseDirName = localStorage.getItem('nwmap_base_dir_name') || '';
@@ -146,11 +147,20 @@
       return null;
     }
     try {
-      var handle = await window.showDirectoryPicker({
-        id: 'nwmap_survey_root',
-        mode: 'readwrite',
-        startIn: 'documents'
-      });
+      var handle;
+      try {
+        handle = await window.showDirectoryPicker({
+          id: 'nwmap_survey_root',
+          mode: 'readwrite',
+          startIn: 'documents'
+        });
+      } catch (pickerErr) {
+        if (pickerErr && pickerErr.name === 'AbortError') throw pickerErr;
+        handle = await window.showDirectoryPicker({
+          id: 'nwmap_survey_root',
+          mode: 'readwrite'
+        });
+      }
       if (handle) {
         await saveBaseDirHandle(handle);
         updateUiFolderDisplay();
@@ -164,6 +174,21 @@
       }
     }
     return null;
+  }
+
+  // 카메라/파일 선택창을 열기 직전(사용자 터치 직후) 폴더 핸들 및 쓰기 권한을 즉시 확보
+  async function ensureDirectoryReady() {
+    if (!_baseDirHandle) {
+      _baseDirHandle = await pickBaseDirectory();
+      if (!_baseDirHandle) return false;
+    }
+    var hasPermission = await verifyPermission(_baseDirHandle, true);
+    if (!hasPermission) {
+      _baseDirHandle = await pickBaseDirectory();
+      if (!_baseDirHandle) return false;
+      hasPermission = await verifyPermission(_baseDirHandle, true);
+    }
+    return hasPermission;
   }
 
   // GPS 위경도 → 한국 캐드 좌표(X, Y) 변환
@@ -216,9 +241,37 @@
     });
   }
 
+  // 현장 삭제 시 로컬 메타데이터 정리 (IndexedDB 고아 데이터 방지)
+  function deleteLocalSiteRecord(siteId) {
+    if (!siteId) return Promise.resolve();
+    return openDb().then(function (db) {
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction(METADATA_STORE, 'readwrite');
+          tx.objectStore(METADATA_STORE).delete(siteId);
+          tx.oncomplete = function () { resolve(); };
+          tx.onerror = function () { resolve(); };
+        } catch (e) {
+          resolve();
+        }
+      });
+    }).catch(function () {});
+  }
+
   // 파일명 안전화
   function sanitizeName(name) {
     return (name || '현장').replace(/[\\/:*?"<>|]/g, '_').trim();
+  }
+
+  // AutoLISP JSON 파서 안전 문자열 변환
+  function sanitizeLspMemo(str) {
+    if (!str) return '';
+    return String(str)
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/"/g, "'")
+      .replace(/\[/g, '(')
+      .replace(/\]/g, ')')
+      .trim();
   }
 
   // 사진 파일명 생성: [현장명]_photo_[순번]_[MMDDHHmmss].jpg
@@ -247,13 +300,21 @@
   }
 
   /**
-   * 사진을 내부메모리 현장 폴더에 저장 및 메타데이터 실시간 갱신
+   * 사진을 내부메모리 현장 폴더에 저장 및 메타데이터 실시간 갱신 (순차 작업 큐 적용)
    * @param {string} siteId 현장 ID
    * @param {string} siteName 현장명
    * @param {object} photoData { lat, lng, base64Data, memo }
    * @returns {Promise<object>} 저장된 마커 객체
    */
-  async function savePhotoToInternalStorage(siteId, siteName, photoData) {
+  function savePhotoToInternalStorage(siteId, siteName, photoData) {
+    var task = _writeQueue.then(function () {
+      return _savePhotoToInternalStorageImpl(siteId, siteName, photoData);
+    });
+    _writeQueue = task.catch(function () {});
+    return task;
+  }
+
+  async function _savePhotoToInternalStorageImpl(siteId, siteName, photoData) {
     if (!_baseDirHandle) {
       _baseDirHandle = await loadSavedBaseDirHandle();
     }
@@ -298,8 +359,30 @@
     if (!metadataObj.photos) metadataObj.photos = [];
     if (!metadataObj.texts) metadataObj.texts = [];
 
-    // 3) 초고속 순번 계산 (메모리 배열 길이 + 1, 0ms 렉 없음)
-    var nextNum = metadataObj.photos.length + 1;
+    // 3) 초고속 순번 계산 (삭제 후 재촬영 시에도 번호 중복이 발생하지 않도록 최대 순번 + 1 적용)
+    var maxNum = metadataObj.photos.length;
+    metadataObj.photos.forEach(function (p) {
+      if (!p) return;
+      if (typeof p.numTextId === 'string') {
+        var mNum = parseInt(p.numTextId.replace('text-num-', ''), 10);
+        if (!isNaN(mNum) && mNum > maxNum) maxNum = mNum;
+      }
+      if (typeof p.fileName === 'string') {
+        var fMatch = p.fileName.match(/_photo_(\d+)_/);
+        if (fMatch) {
+          var fNum = parseInt(fMatch[1], 10);
+          if (!isNaN(fNum) && fNum > maxNum) maxNum = fNum;
+        }
+      }
+    });
+    if (localRecord && Array.isArray(localRecord.markers)) {
+      localRecord.markers.forEach(function (m) {
+        if (m && typeof m.photoNum === 'number' && m.photoNum > maxNum) {
+          maxNum = m.photoNum;
+        }
+      });
+    }
+    var nextNum = maxNum + 1;
     var fileName = generatePhotoFileName(cleanSite, nextNum);
 
     // 4) 사진 Blob 쓰기
@@ -329,7 +412,7 @@
       y: cadCoord.y,
       lat: photoData.lat,
       lng: photoData.lng,
-      memo: photoData.memo || '',
+      memo: sanitizeLspMemo(photoData.memo),
       facilityType: '일반사진',
       numTextId: textNumId,
       createdAt: new Date().toISOString()
@@ -361,7 +444,19 @@
     await cmWritable.write(jsonText);
     await cmWritable.close();
 
-    // 8) 로컬 마커 목록(지도 렌더링용) IndexedDB 갱신
+    // AutoCAD 자동 삽입용 NInsertPhotos.lsp 파일도 현장 폴더 안에 함께 기록
+    if (MWMAP.photoExport && typeof MWMAP.photoExport.getLspContent === 'function') {
+      try {
+        var lspFileHandle = await siteFolderHandle.getFileHandle('NInsertPhotos.lsp', { create: true });
+        var lspWritable = await lspFileHandle.createWritable();
+        await lspWritable.write(MWMAP.photoExport.getLspContent());
+        await lspWritable.close();
+      } catch (lspErr) {
+        console.warn('[localFs] NInsertPhotos.lsp 파일 생성 실패 (무시 가능):', lspErr);
+      }
+    }
+
+    // 8) 로컬 마커 목록(지도 렌더링용) IndexedDB 경량 갱신 (원본 base64Data 제외 → 메모리 90% 절약)
     var markersList = (localRecord && localRecord.markers) ? localRecord.markers : [];
     var markerItem = {
       id: photoId,
@@ -370,11 +465,11 @@
       title: '사진 ' + nextNum,
       description: photoData.memo || '',
       isPhoto: true,
-      base64Data: photoData.base64Data || null,
       fileName: fileName,
       photoNum: nextNum,
       isLocalFs: true,
       siteId: siteId,
+      siteName: cleanSite,
       createdAt: new Date().toISOString()
     };
     markersList.push(markerItem);
@@ -396,6 +491,51 @@
     return (rec && rec.markers) ? rec.markers : [];
   }
 
+  // 내부메모리 현장 폴더에서 실제 사진 Blob 지연 읽기
+  async function loadPhotoBlob(markerData) {
+    if (!markerData) return null;
+    if (markerData.base64Data) {
+      return base64ToBlob(markerData.base64Data);
+    }
+    if (!markerData.fileName) return null;
+    if (!_baseDirHandle) {
+      _baseDirHandle = await loadSavedBaseDirHandle();
+    }
+    if (!_baseDirHandle) return null;
+    var hasPerm = await verifyPermission(_baseDirHandle, false);
+    if (!hasPerm) return null;
+
+    var siteName = markerData.siteName;
+    if (!siteName && markerData.siteId) {
+      var rec = await getLocalSiteRecord(markerData.siteId);
+      if (rec && rec.siteName) siteName = rec.siteName;
+    }
+    if (!siteName && MWMAP.sites && typeof MWMAP.sites.getSiteTitle === 'function') {
+      siteName = MWMAP.sites.getSiteTitle(markerData.siteId);
+    }
+    var cleanSite = sanitizeName(siteName || '미지정현장');
+    var siteFolderHandle = await _baseDirHandle.getDirectoryHandle(cleanSite);
+    var fileHandle = await siteFolderHandle.getFileHandle(markerData.fileName);
+    return await fileHandle.getFile();
+  }
+
+  // 내부메모리 사진 뷰어용 URL 생성 (Blob URL 또는 기존 base64)
+  async function loadPhotoDataUrl(markerData) {
+    if (!markerData) return { url: '', isObjectUrl: false };
+    if (markerData.base64Data) {
+      return { url: markerData.base64Data, isObjectUrl: false };
+    }
+    try {
+      var blob = await loadPhotoBlob(markerData);
+      if (blob) {
+        return { url: URL.createObjectURL(blob), isObjectUrl: true };
+      }
+    } catch (e) {
+      console.warn('[localFs] 내부메모리 사진 파일 읽기 실패:', e);
+    }
+    return { url: '', isObjectUrl: false };
+  }
+
   // UI 폴더명 표시 갱신
   function updateUiFolderDisplay() {
     var labelEl = document.getElementById('current-storage-folder');
@@ -403,10 +543,10 @@
       labelEl.textContent = _baseDirName || '미지정 (터치하여 선택)';
       labelEl.title = _baseDirName || '폴더 지정 필요';
       if (_baseDirName) {
-        labelEl.style.color = '#1d4ed8';
+        labelEl.style.color = '#38bdf8';
         labelEl.style.fontWeight = '600';
       } else {
-        labelEl.style.color = '#ef4444';
+        labelEl.style.color = '#f87171';
         labelEl.style.fontWeight = 'normal';
       }
     }
@@ -477,12 +617,11 @@
           localStorage.setItem('nwmap_photo_storage_mode', 'internal');
           toggleControls();
 
-          // 저장 폴더가 아직 지정되지 않은 경우 즉시 폴더 선택 다이얼로그 호출
-          if (!_baseDirHandle) {
-            _baseDirHandle = await loadSavedBaseDirHandle();
-          }
+          // 사용자 터치 제스처가 살아있는 즉시 폴더 선택 또는 권한 확인
           if (!_baseDirHandle) {
             await pickBaseDirectory();
+          } else {
+            await verifyPermission(_baseDirHandle, true);
           }
         }
       });
@@ -517,8 +656,16 @@
     bindUi();
   }
 
-  // 로컬 사진 메모 수정
-  async function updatePhotoMemo(siteId, photoId, newMemo) {
+  // 로컬 사진 메모 수정 (쓰기 큐 직렬화로 파일 충돌 방지)
+  function updatePhotoMemo(siteId, photoId, newMemo) {
+    var task = _writeQueue.then(function () {
+      return _updatePhotoMemoImpl(siteId, photoId, newMemo);
+    });
+    _writeQueue = task.catch(function () {});
+    return task;
+  }
+
+  async function _updatePhotoMemoImpl(siteId, photoId, newMemo) {
     if (!siteId || !photoId) return;
     var rec = await getLocalSiteRecord(siteId);
     if (!rec || !Array.isArray(rec.markers)) return;
@@ -540,7 +687,7 @@
         if (metaObj && metaObj.photos) {
           var p = metaObj.photos.find(function (x) { return x.id === photoId; });
           if (p) {
-            p.memo = newMemo || '';
+            p.memo = sanitizeLspMemo(newMemo);
             metaObj.lastModified = new Date().toISOString();
             var jsonText = JSON.stringify(metaObj, null, 2);
             var smWritable = await metaFileHandle.createWritable();
@@ -559,8 +706,16 @@
     }
   }
 
-  // 로컬 사진 삭제
-  async function deletePhoto(siteId, photoId) {
+  // 로컬 사진 삭제 (쓰기 큐 직렬화 및 번호 텍스트 동기 삭제)
+  function deletePhoto(siteId, photoId) {
+    var task = _writeQueue.then(function () {
+      return _deletePhotoImpl(siteId, photoId);
+    });
+    _writeQueue = task.catch(function () {});
+    return task;
+  }
+
+  async function _deletePhotoImpl(siteId, photoId) {
     if (!siteId || !photoId) return;
     var rec = await getLocalSiteRecord(siteId);
     if (!rec || !Array.isArray(rec.markers)) return;
@@ -589,7 +744,19 @@
         var metaFile = await metaFileHandle.getFile();
         var metaObj = JSON.parse(await metaFile.text());
         if (metaObj && metaObj.photos) {
-          metaObj.photos = metaObj.photos.filter(function (x) { return x.id !== photoId; });
+          var removedNumTextIds = {};
+          metaObj.photos = metaObj.photos.filter(function (x) {
+            if (x.id === photoId) {
+              if (x.numTextId) removedNumTextIds[x.numTextId] = true;
+              return false;
+            }
+            return true;
+          });
+          if (Array.isArray(metaObj.texts) && Object.keys(removedNumTextIds).length) {
+            metaObj.texts = metaObj.texts.filter(function (t) {
+              return !(t && t.id && removedNumTextIds[t.id]);
+            });
+          }
           metaObj.lastModified = new Date().toISOString();
           var jsonText = JSON.stringify(metaObj, null, 2);
           var smWritable = await metaFileHandle.createWritable();
@@ -616,8 +783,12 @@
     getCrs: function () { return _crs; },
     getBaseDirHandle: function () { return _baseDirHandle; },
     pickBaseDirectory: pickBaseDirectory,
+    ensureDirectoryReady: ensureDirectoryReady,
     savePhotoToInternalStorage: savePhotoToInternalStorage,
     getLocalMarkersForSite: getLocalMarkersForSite,
+    loadPhotoBlob: loadPhotoBlob,
+    loadPhotoDataUrl: loadPhotoDataUrl,
+    deleteLocalSiteRecord: deleteLocalSiteRecord,
     updatePhotoMemo: updatePhotoMemo,
     deletePhoto: deletePhoto,
     convertGpsToCad: convertGpsToCad
