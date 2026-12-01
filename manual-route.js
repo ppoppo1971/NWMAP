@@ -333,8 +333,12 @@
   function openSiteSelectModalForManualRoute(path) {
     var overlay = document.getElementById('kml-site-overlay');
     var listEl = document.getElementById('kml-site-list');
+    var crsRow = document.getElementById('kml-crs-row');
+    var titleEl = document.getElementById('kml-site-dialog-title');
     if (!overlay || !listEl) return;
     if (!path || !path.length) return;
+    if (crsRow) crsRow.classList.add('hide');
+    if (titleEl) titleEl.textContent = '저장 위치 선택';
 
     var sites = getSitesForSelection();
     if (!sites.length) {

@@ -111,7 +111,8 @@
             timestamp: d.timestamp || '',
             type: d.type || '',
             centerLat: d.centerLat,
-            centerLng: d.centerLng
+            centerLng: d.centerLng,
+            crs: d.crs || ''
           });
         } else if (change.type === 'modified') {
           for (var i = 0; i < _cachedSchedules.length; i++) {
@@ -123,7 +124,8 @@
                 timestamp: d.timestamp || '',
                 type: d.type || '',
                 centerLat: d.centerLat,
-                centerLng: d.centerLng
+                centerLng: d.centerLng,
+                crs: d.crs || ''
               };
               break;
             }
@@ -451,6 +453,15 @@
       for (var i = 0; i < _cachedSchedules.length; i++) {
         if (_cachedSchedules[i].id === siteId) {
           return _cachedSchedules[i].title || _cachedSchedules[i].name || '';
+        }
+      }
+      return '';
+    },
+    getSiteCrs: function (siteId) {
+      if (!_cachedSchedules || !siteId) return '';
+      for (var i = 0; i < _cachedSchedules.length; i++) {
+        if (_cachedSchedules[i].id === siteId) {
+          return _cachedSchedules[i].crs || '';
         }
       }
       return '';

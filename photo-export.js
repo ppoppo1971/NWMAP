@@ -174,7 +174,7 @@
       ';;;   2. 사진은 JSON 파일과 같은 폴더에서 자동 로드',
       ';;;   3. 사진 → 0_IM 레이어, 텍스트 → 0_TEXT 레이어',
       ';;;   4. 사진 스케일: 1.5, 텍스트 높이: 1.5',
-      ';;;   5. 스마트 스냅: 2M(도면단위 2.0) 이내 블록 삽입점(INSERT)만 스냅',
+      ';;;   5. 실제 촬영(롱프레스) 좌표 정밀 삽입 (블록 스냅 미적용)',
       ';;; ====================================================================',
       '',
       '(defun C:NINSERTPHOTOS (/ dwg-path json-file f line content',
@@ -182,7 +182,7 @@
       '                          insert-pt scale text-height',
       '                          text-x text-y text-content',
       '                          success-count fail-count',
-      '                          start-time end-time snap-pt snap-x snap-y',
+      '                          start-time end-time',
       '                          photo-folder doc mspace textstyle-name old-cmdecho)',
       '  ',
       '  (vl-load-com)',
@@ -274,11 +274,6 @@
       '        (setq y (atof (n-get-photo-field content "\\"y\\"" i)))',
       '        (setq memo (n-get-json-value content "\\"memo\\"" i))',
       '        ',
-      '        ;; 스마트 스냅',
-      '        (setq snap-pt (n-smart-snap (list x y 0.0) 2.0))',
-      '        (setq snap-x (car snap-pt))',
-      '        (setq snap-y (cadr snap-pt))',
-      '        ',
       '        (setq photo-path (strcat photo-folder fileName))',
       '        ',
       '        (if (not (findfile photo-path))',
@@ -287,19 +282,19 @@
       '            (setq fail-count (+ fail-count 1))',
       '          )',
       '          (progn',
-      '            ;; 현재 레이어를 0_IM으로 변경 후 삽입',
+      '            ;; 현재 레이어를 0_IM으로 변경 후 실제 좌표에 정밀 삽입',
       '            (setvar "CLAYER" "0_IM")',
       '            (if (vl-catch-all-error-p',
       '                  (vl-catch-all-apply',
       '                    \'vla-AddRaster',
-      '                    (list mspace photo-path (vlax-3D-point snap-x snap-y 0.0) scale 0.0)',
+      '                    (list mspace photo-path (vlax-3D-point x y 0.0) scale 0.0)',
       '                  )',
       '                )',
       '              (progn',
       '                (if (vl-catch-all-error-p',
       '                      (vl-catch-all-apply',
       '                        \'vl-cmdf',
-      '                        (list "._-IMAGE" "_A" photo-path (strcat (rtos snap-x 2 6) "," (rtos snap-y 2 6)) (rtos scale 2 6) "0")',
+      '                        (list "._-IMAGE" "_A" photo-path "_non" (strcat (rtos x 2 6) "," (rtos y 2 6)) (rtos scale 2 6) "0")',
       '                      )',
       '                    )',
       '                  (progn',
@@ -310,7 +305,7 @@
       '                    (if (and memo (> (strlen memo) 0) (/= (vl-string-trim " \\t\\n\\r" memo) ""))',
       '                      (progn',
       '                        (setvar "CLAYER" "0_TEXT")',
-      '                        (entmake (list \'(0 . "TEXT") (cons 8 "0_TEXT") (cons 10 (list snap-x (- snap-y 2.0) 0.0)) (cons 40 text-height) (cons 1 memo) (cons 50 0.0) (cons 7 textstyle-name)))',
+      '                        (entmake (list \'(0 . "TEXT") (cons 8 "0_TEXT") (cons 10 (list x (- y 2.0) 0.0)) (cons 40 text-height) (cons 1 memo) (cons 50 0.0) (cons 7 textstyle-name)))',
       '                      )',
       '                    )',
       '                    (setq success-count (+ success-count 1))',
@@ -321,7 +316,7 @@
       '                (if (and memo (> (strlen memo) 0) (/= (vl-string-trim " \\t\\n\\r" memo) ""))',
       '                  (progn',
       '                    (setvar "CLAYER" "0_TEXT")',
-      '                    (entmake (list \'(0 . "TEXT") (cons 8 "0_TEXT") (cons 10 (list snap-x (- snap-y 2.0) 0.0)) (cons 40 text-height) (cons 1 memo) (cons 50 0.0) (cons 7 textstyle-name)))',
+      '                    (entmake (list \'(0 . "TEXT") (cons 8 "0_TEXT") (cons 10 (list x (- y 2.0) 0.0)) (cons 40 text-height) (cons 1 memo) (cons 50 0.0) (cons 7 textstyle-name)))',
       '                  )',
       '                )',
       '                (setq success-count (+ success-count 1))',
@@ -347,13 +342,9 @@
       '        (setq text-y (atof (n-get-text-field content "\\"y\\"" j)))',
       '        (setq text-content (n-get-text-field content "\\"text\\"" j))',
       '        ',
-      '        (setq snap-pt (n-smart-snap (list text-x text-y 0.0) 2.0))',
-      '        (setq snap-x (car snap-pt))',
-      '        (setq snap-y (cadr snap-pt))',
-      '        ',
       '        (if (and text-content (> (strlen text-content) 0))',
       '          (progn',
-      '            (entmake (list \'(0 . "TEXT") (cons 8 "0_TEXT") (cons 10 (list snap-x snap-y 0.0)) (cons 40 1.5) (cons 1 text-content) (cons 50 0.0) (cons 7 textstyle-name)))',
+      '            (entmake (list \'(0 . "TEXT") (cons 8 "0_TEXT") (cons 10 (list text-x text-y 0.0)) (cons 40 1.5) (cons 1 text-content) (cons 50 0.0) (cons 7 textstyle-name)))',
       '            (setq success-count (+ success-count 1))',
       '          )',
       '        )',
@@ -378,36 +369,6 @@
       ')',
       '',
       ';;; 보조 함수들',
-      '',
-      '(defun n-smart-snap (pt snap-radius / ss ent ent-data closest-pt closest-dist test-pt test-dist i min-x min-y max-x max-y)',
-      '  (setq min-x (- (car pt) snap-radius))',
-      '  (setq min-y (- (cadr pt) snap-radius))',
-      '  (setq max-x (+ (car pt) snap-radius))',
-      '  (setq max-y (+ (cadr pt) snap-radius))',
-      '  (setq ss (ssget "C" (list min-x min-y) (list max-x max-y) \'((0 . "INSERT"))))',
-      '  (setq closest-pt nil)',
-      '  (setq closest-dist snap-radius)',
-      '  (if ss',
-      '    (progn',
-      '      (setq i 0)',
-      '      (while (< i (sslength ss))',
-      '        (setq ent (ssname ss i))',
-      '        (setq ent-data (entget ent))',
-      '        (if (= (cdr (assoc 0 ent-data)) "INSERT")',
-      '          (progn',
-      '            (setq test-pt (cdr (assoc 10 ent-data)))',
-      '            (setq test-dist (distance pt (list (car test-pt) (cadr test-pt))))',
-      '            (if (< test-dist closest-dist)',
-      '              (progn (setq closest-dist test-dist) (setq closest-pt (list (car test-pt) (cadr test-pt) 0.0)))',
-      '            )',
-      '          )',
-      '        )',
-      '        (setq i (1+ i))',
-      '      )',
-      '    )',
-      '  )',
-      '  (if closest-pt closest-pt pt)',
-      ')',
       '',
       '(defun n-count-occurrences (search-str in-str / count pos)',
       '  (setq count 0 pos 1)',
@@ -656,6 +617,18 @@
     alert('내보내기 완료! (' + photoCount + '장 사진, ' + textCount + '개 텍스트)');
   }
 
+  function isValidEpsg(crs) {
+    return crs === 'EPSG:5185' || crs === 'EPSG:5186' || crs === 'EPSG:5187' || crs === 'EPSG:5188';
+  }
+
+  function persistSiteCrs(siteId, crs) {
+    if (!siteId || !isValidEpsg(crs) || !window.firestore || !window.db) return;
+    try {
+      var siteRef = window.firestore.doc(window.db, 'users', 'currentUser', 'schedules', siteId);
+      window.firestore.updateDoc(siteRef, { crs: crs }).catch(function () {});
+    } catch (e) {}
+  }
+
   // ============================================================
   // 이벤트 바인딩
   // ============================================================
@@ -670,11 +643,44 @@
           alert('현장이 선택되지 않았습니다.\n먼저 현장 목록에서 현장을 선택해 주세요.');
           return;
         }
+
+        // 1) 현장에 저장된 도면 좌표계가 있으면 팝업 없이 즉시 내보내기
+        var savedCrs = (MWMAP.kmlImport && typeof MWMAP.kmlImport.getActiveSiteCrs === 'function')
+          ? MWMAP.kmlImport.getActiveSiteCrs()
+          : '';
+        if (isValidEpsg(savedCrs)) {
+          exportPhotosForCAD(siteId, savedCrs);
+          return;
+        }
+
+        // 2) 메모리에 아직 로드되지 않은 경우 Firestore 문서에서 좌표계 재확인
+        if (window.firestore && window.db) {
+          var fs = window.firestore;
+          var siteRef = fs.doc(window.db, 'users', 'currentUser', 'schedules', siteId);
+          var kmlRef = fs.doc(window.db, 'users', 'currentUser', 'schedules', siteId, 'data', 'kml_doc');
+          Promise.all([
+            fs.getDoc(siteRef).catch(function () { return null; }),
+            fs.getDoc(kmlRef).catch(function () { return null; })
+          ]).then(function (snaps) {
+            var sCrs = (snaps[0] && snaps[0].exists && snaps[0].exists() && snaps[0].data()) ? snaps[0].data().crs : '';
+            var kCrs = (snaps[1] && snaps[1].exists && snaps[1].exists() && snaps[1].data()) ? snaps[1].data().crs : '';
+            var resolved = isValidEpsg(kCrs) ? kCrs : (isValidEpsg(sCrs) ? sCrs : '');
+            if (resolved) {
+              exportPhotosForCAD(siteId, resolved);
+            } else {
+              showCrsSelectModal();
+            }
+          }).catch(function () {
+            showCrsSelectModal();
+          });
+          return;
+        }
+
         showCrsSelectModal();
       });
     }
 
-    // 좌표계 선택 모달 버튼들
+    // 좌표계 선택 모달 버튼들 (도면 미등록 현장에서 최초 1회 선택 시 현장에 자동 저장)
     var crsOverlay = document.getElementById('crs-select-overlay');
     if (crsOverlay) {
       crsOverlay.addEventListener('click', function (e) {
@@ -687,6 +693,7 @@
           var crs = this.getAttribute('data-crs');
           hideCrsSelectModal();
           var siteId = MWMAP.kmlImport.getSelectedSiteId();
+          persistSiteCrs(siteId, crs);
           exportPhotosForCAD(siteId, crs);
         });
       });

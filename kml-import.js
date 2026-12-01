@@ -49,7 +49,9 @@
 
   function closeSiteSelectModal() {
     var overlay = document.getElementById('kml-site-overlay');
+    var crsRow = document.getElementById('kml-crs-row');
     if (overlay) overlay.classList.remove('show');
+    if (crsRow) crsRow.classList.add('hide');
     if (MWMAP.manualRoute && typeof MWMAP.manualRoute.clearTempManualRoute === 'function') {
       MWMAP.manualRoute.clearTempManualRoute();
     }
@@ -108,7 +110,7 @@
         'style="width:100%;padding:8px 10px;border:none;border-radius:8px;background:#ef4444;color:#fff;font-size:13px;font-weight:600;cursor:pointer;margin-bottom:6px;">마커 생성</button>' +
         '<button id="longpress-take-photo-' + idSuffix + '" ' +
         'style="width:100%;padding:8px 10px;border:none;border-radius:8px;background:#0284c7;color:#fff;font-size:13px;font-weight:600;cursor:pointer;">사진 촬영</button>' +
-        '<input type="file" id="longpress-file-input-' + idSuffix + '" accept="image/*" style="display:none;" />' +
+        '<input type="file" id="longpress-file-input-' + idSuffix + '" accept="image/*" capture="environment" style="display:none;" />' +
         '</div>';
 
       if (s.currentInfoWindow) {
@@ -182,11 +184,15 @@
                 }
                 if (typeof MWMAP.localFs.ensureDirectoryReady === 'function') {
                   MWMAP.localFs.ensureDirectoryReady().then(function (ready) {
-                    if (ready) fileInput.click();
+                    if (ready) {
+                      fileInput.value = '';
+                      fileInput.click();
+                    }
                   });
                   return;
                 }
               }
+              fileInput.value = '';
               fileInput.click();
             });
 
@@ -762,8 +768,10 @@
     var kmlDocRef = firestore.doc(window.db, 'users', 'currentUser', 'schedules', siteId, 'data', 'kml_doc');
     var shapes = payload.shapes || { points: [], lines: [], polygons: [] };
 
+    var resolvedCrs = payload.crs || (_siteDataCache.kml && _siteDataCache.kml.crs) || '';
     var cleanDoc = {
       fileName: payload.fileName || 'drawing.kml',
+      crs: resolvedCrs,
       uploadedAt: payload.uploadedAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       featureCount: (shapes.points ? shapes.points.length : 0) +
@@ -798,6 +806,7 @@
     return Promise.all(chunkWrites).then(function () {
       var headerDoc = {
         fileName: cleanDoc.fileName,
+        crs: cleanDoc.crs,
         uploadedAt: cleanDoc.uploadedAt,
         updatedAt: cleanDoc.updatedAt,
         featureCount: cleanDoc.featureCount,
@@ -849,15 +858,70 @@
     return writeKmlPayloadWithChunks(siteId, kmlData);
   }
 
+  /**
+   * KML 텍스트 및 도면 좌표(경도)로부터 한국 평면직각좌표계(EPSG:5185~5188) 자동 추천
+   */
+  function detectCrsFromKml(kmlText, payload) {
+    if (typeof kmlText === 'string' && kmlText.length) {
+      var epsgMatch = kmlText.match(/EPSG\s*:\s*(518[5-8])/i);
+      if (epsgMatch) {
+        return 'EPSG:' + epsgMatch[1];
+      }
+    }
+    var sumLng = 0;
+    var cnt = 0;
+    if (payload) {
+      var sh = payload.shapes || {};
+      (sh.points || []).forEach(function (pt) {
+        if (pt && typeof pt.lng === 'number') { sumLng += pt.lng; cnt++; }
+      });
+      (sh.lines || []).forEach(function (ln) {
+        ((ln && ln.path) || []).forEach(function (p) {
+          if (p && typeof p.lng === 'number') { sumLng += p.lng; cnt++; }
+        });
+      });
+      (sh.polygons || []).forEach(function (pg) {
+        ((pg && pg.path) || []).forEach(function (p) {
+          if (p && typeof p.lng === 'number') { sumLng += p.lng; cnt++; }
+        });
+      });
+      (payload.manualMarkersFromKml || []).forEach(function (mm) {
+        if (mm && typeof mm.lng === 'number') { sumLng += mm.lng; cnt++; }
+      });
+      (payload.manualRoutesFromKml || []).forEach(function (rt) {
+        ((rt && rt.path) || []).forEach(function (p) {
+          if (p && typeof p.lng === 'number') { sumLng += p.lng; cnt++; }
+        });
+      });
+    }
+    if (cnt > 0) {
+      var avgLng = sumLng / cnt;
+      if (avgLng < 126.0) return 'EPSG:5185';
+      if (avgLng < 128.0) return 'EPSG:5186';
+      if (avgLng < 130.0) return 'EPSG:5187';
+      return 'EPSG:5188';
+    }
+    return 'EPSG:5186';
+  }
+
   function openSiteSelectModal(payload) {
     var overlay = document.getElementById('kml-site-overlay');
     var listEl = document.getElementById('kml-site-list');
+    var crsRow = document.getElementById('kml-crs-row');
+    var crsSelect = document.getElementById('kml-crs-select');
+    var titleEl = document.getElementById('kml-site-dialog-title');
     if (!overlay || !listEl) return;
 
     var sites = getSitesForSelection();
     if (!sites.length) {
       alert('먼저 현장을 추가한 뒤 KML을 저장해 주세요.');
       return;
+    }
+
+    if (titleEl) titleEl.textContent = 'KML 저장 위치 선택';
+    if (crsRow) crsRow.classList.remove('hide');
+    if (crsSelect) {
+      crsSelect.value = (payload && payload.crs) ? payload.crs : 'EPSG:5186';
     }
 
     listEl.innerHTML = '';
@@ -867,6 +931,9 @@
       btn.className = 'kml-site-item-btn';
       btn.textContent = site.title || '(이름 없음)';
       btn.addEventListener('click', function () {
+        if (payload && crsSelect && crsSelect.value) {
+          payload.crs = crsSelect.value;
+        }
         saveKmlForSite(site.id, payload);
       });
       listEl.appendChild(btn);
@@ -909,12 +976,18 @@
           });
         });
       }
+      var siteUpdates = {
+        lastUpdated: firestore.serverTimestamp()
+      };
+      if (payload.crs) {
+        siteUpdates.crs = payload.crs;
+      }
       if (count > 0) {
-        return firestore.updateDoc(siteRef, {
-          centerLat: avgLat / count,
-          centerLng: avgLng / count,
-          lastUpdated: firestore.serverTimestamp()
-        });
+        siteUpdates.centerLat = avgLat / count;
+        siteUpdates.centerLng = avgLng / count;
+      }
+      if (count > 0 || payload.crs) {
+        return firestore.updateDoc(siteRef, siteUpdates);
       }
       return Promise.resolve();
     }).then(function () {
@@ -972,6 +1045,7 @@
         manualMarkersFromKml: manualMarkers,
         manualRoutesFromKml: manualRoutes
       };
+      payload.crs = detectCrsFromKml(kmlText, payload);
 
       try {
         var previewObj = { shapes: shapes, manualMarkers: manualMarkers, manualRoutes: manualRoutes };
@@ -1171,6 +1245,16 @@
     clearActiveSite: clearActiveSite,
     updateKmlPoint: updateKmlPoint,
     updateKmlLineStyle: updateKmlLineStyle,
-    getSelectedSiteId: function () { return getState().selectedSiteId; }
+    getSelectedSiteId: function () { return getState().selectedSiteId; },
+    getActiveSiteCrs: function () {
+      if (_siteDataCache && _siteDataCache.kml && _siteDataCache.kml.crs) {
+        return _siteDataCache.kml.crs;
+      }
+      var sid = getState().selectedSiteId;
+      if (sid && MWMAP.sites && typeof MWMAP.sites.getSiteCrs === 'function') {
+        return MWMAP.sites.getSiteCrs(sid);
+      }
+      return '';
+    }
   };
 })(window.MWMAP);

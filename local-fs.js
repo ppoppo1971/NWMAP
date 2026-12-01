@@ -399,8 +399,11 @@
     await photoWritable.write(photoBlob);
     await photoWritable.close();
 
-    // 5) GPS → CAD TM 좌표 변환
-    var cadCoord = convertGpsToCad(photoData.lat, photoData.lng, _crs);
+    // 5) GPS → CAD TM 좌표 변환 (현장에 도면 좌표계가 지정되어 있으면 최우선 사용)
+    var activeSiteCrs = (MWMAP.kmlImport && typeof MWMAP.kmlImport.getActiveSiteCrs === 'function')
+      ? MWMAP.kmlImport.getActiveSiteCrs()
+      : '';
+    var cadCoord = convertGpsToCad(photoData.lat, photoData.lng, activeSiteCrs || _crs);
     var textNumId = 'text-num-' + nextNum;
     var photoId = 'photo_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
 
