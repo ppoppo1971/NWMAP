@@ -384,14 +384,53 @@
       }
     }
 
-    if (geocoder && geocoder.geocode) {
-      geocoder.geocode({ location: latLng }, function (results, status) {
-        if (status === 'OK' && results && results.length) {
-          openInfo(results[0].formatted_address || '');
-        } else {
+    var kakaoKey = (window.MWMAP_CONFIG && window.MWMAP_CONFIG.KAKAO_REST_API_KEY) || '';
+    var latVal = typeof latLng.lat === 'function' ? latLng.lat() : latLng.lat;
+    var lngVal = typeof latLng.lng === 'function' ? latLng.lng() : latLng.lng;
+
+    if (kakaoKey && typeof fetch === 'function' && typeof latVal === 'number' && typeof lngVal === 'number') {
+      var headers = { Authorization: 'KakaoAK ' + kakaoKey };
+      var coordUrl = 'https://dapi.kakao.com/v2/local/geo/coord2address.json?x=' +
+        encodeURIComponent(lngVal) + '&y=' + encodeURIComponent(latVal) + '&input_coord=WGS84';
+
+      fetch(coordUrl, { headers: headers })
+        .then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .then(function (data) {
+          var doc = data && Array.isArray(data.documents) && data.documents.length ? data.documents[0] : null;
+          if (doc) {
+            var roadAddr = (doc.road_address && doc.road_address.address_name) ? doc.road_address.address_name : '';
+            var jibunAddr = (doc.address && doc.address.address_name) ? doc.address.address_name : '';
+            if (roadAddr && jibunAddr && roadAddr !== jibunAddr) {
+              openInfo(roadAddr + ' (' + jibunAddr + ')');
+              return;
+            }
+            if (roadAddr || jibunAddr) {
+              openInfo(roadAddr || jibunAddr);
+              return;
+            }
+          }
+          // 산·임야 등 지번/도로명이 없는 지점은 행정구역(법정동/리) 주소로 보완
+          var regionUrl = 'https://dapi.kakao.com/v2/local/geo/coord2regioncode.json?x=' +
+            encodeURIComponent(lngVal) + '&y=' + encodeURIComponent(latVal) + '&input_coord=WGS84';
+          return fetch(regionUrl, { headers: headers })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (rData) {
+              var docs = rData && Array.isArray(rData.documents) ? rData.documents : [];
+              var bDoc = null;
+              for (var i = 0; i < docs.length; i++) {
+                if (docs[i] && docs[i].region_type === 'B') { bDoc = docs[i]; break; }
+              }
+              var picked = bDoc || docs[0];
+              openInfo((picked && picked.address_name) ? picked.address_name : '');
+            });
+        })
+        .catch(function (err) {
+          console.warn('[Kakao] 좌표→주소 조회 실패:', err);
           openInfo('');
-        }
-      });
+        });
     } else {
       openInfo('');
     }

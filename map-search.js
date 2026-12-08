@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * 위치검색: Geocoding + Places (한국어/한국 지역), 마커 클릭 시 이름·주소만 표시
+ * 위치검색: 카카오 로컬 REST API (주소 검색 + 키워드 장소 검색), 마커 클릭 시 이름·주소 표시
  */
 (function (MWMAP) {
   var addressMarkers = [];
@@ -39,7 +39,6 @@
 
   function bind() {
     var map = MWMAP.map;
-    var geocoder = MWMAP.geocoder;
     var inputEl = document.getElementById('address-input');
 
     function searchAddress() {
@@ -48,69 +47,97 @@
         alert('검색어를 입력하세요.');
         return;
       }
-      if (!map || !geocoder) {
+      if (!map) {
         alert('지도가 아직 준비되지 않았습니다.');
         return;
       }
+      var kakaoKey = (window.MWMAP_CONFIG && window.MWMAP_CONFIG.KAKAO_REST_API_KEY) || '';
+      if (!kakaoKey) {
+        alert('카카오 REST API 키가 설정되지 않았습니다.');
+        return;
+      }
       clearMarkers();
-      performSearch(query);
+      performSearch(query, kakaoKey);
     }
 
-    function performSearch(query) {
-      var allResults = [];
-      var done = 0;
-      var total = 2;
+    function performSearch(query, kakaoKey) {
+      var headers = { Authorization: 'KakaoAK ' + kakaoKey };
+      var encQuery = encodeURIComponent(query);
 
-      function onDone() {
-        done++;
-        if (done >= total) processResults(allResults, query);
+      var addrUrl = 'https://dapi.kakao.com/v2/local/search/address.json?query=' + encQuery + '&size=15';
+      var kwUrl = 'https://dapi.kakao.com/v2/local/search/keyword.json?query=' + encQuery + '&size=15';
+
+      // 현재 지도 중심 좌표가 있으면 키워드 검색에 힌트로 전달(가까운 결과 우선)
+      var center = map.getCenter && map.getCenter();
+      if (center && typeof center.lat === 'function' && typeof center.lng === 'function') {
+        kwUrl += '&x=' + encodeURIComponent(center.lng()) + '&y=' + encodeURIComponent(center.lat());
       }
 
-      geocoder.geocode({
-        address: query,
-        bounds: map.getBounds() || undefined,
-        region: 'kr',
-        language: 'ko'
-      }, function (results, status) {
-        if (status === 'OK' && results && results.length) {
-          results.forEach(function (r) {
+      var addrPromise = fetch(addrUrl, { headers: headers })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .catch(function (err) {
+          console.warn('[Kakao] 주소 검색 실패:', err);
+          return null;
+        });
+
+      var kwPromise = fetch(kwUrl, { headers: headers })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .catch(function (err) {
+          console.warn('[Kakao] 키워드 검색 실패:', err);
+          return null;
+        });
+
+      Promise.all([addrPromise, kwPromise]).then(function (responses) {
+        var addrData = responses[0];
+        var kwData = responses[1];
+        var allResults = [];
+
+        if (addrData && Array.isArray(addrData.documents)) {
+          addrData.documents.forEach(function (doc) {
+            var lat = parseFloat(doc.y);
+            var lng = parseFloat(doc.x);
+            if (!isFinite(lat) || !isFinite(lng)) return;
+            var roadName = (doc.road_address && doc.road_address.address_name) ? doc.road_address.address_name : '';
+            var jibunName = (doc.address && doc.address.address_name) ? doc.address.address_name : (doc.address_name || '');
+            var building = (doc.road_address && doc.road_address.building_name) ? doc.road_address.building_name : '';
+            var displayName = building || roadName || jibunName;
+            var displayAddr = (roadName && jibunName && roadName !== jibunName)
+              ? (roadName + ' (' + jibunName + ')')
+              : (roadName || jibunName);
+
             allResults.push({
-              geometry: r.geometry,
-              formatted_address: r.formatted_address,
-              name: r.formatted_address,
-              place_id: r.place_id,
-              source: 'geocoding'
+              geometry: { location: new google.maps.LatLng(lat, lng) },
+              formatted_address: displayAddr,
+              name: displayName,
+              place_id: 'addr_' + lat.toFixed(5) + '_' + lng.toFixed(5),
+              source: 'kakao_address'
             });
           });
         }
-        onDone();
-      });
 
-      if (window.google.maps.places && window.google.maps.places.PlacesService) {
-        var service = new google.maps.places.PlacesService(map);
-        var request = {
-          query: query,
-          bounds: map.getBounds() || undefined,
-          region: 'kr',
-          language: 'ko'
-        };
-        service.textSearch(request, function (results, status) {
-          if (status === google.maps.places.PlacesServiceStatus.OK && results && results.length) {
-            results.forEach(function (r) {
-              allResults.push({
-                geometry: { location: r.geometry.location },
-                formatted_address: r.formatted_address || r.name,
-                name: r.name,
-                place_id: r.place_id,
-                source: 'places_text'
-              });
+        if (kwData && Array.isArray(kwData.documents)) {
+          kwData.documents.forEach(function (doc) {
+            var lat = parseFloat(doc.y);
+            var lng = parseFloat(doc.x);
+            if (!isFinite(lat) || !isFinite(lng)) return;
+            var roadName = doc.road_address_name || '';
+            var jibunName = doc.address_name || '';
+            var displayAddr = (roadName && jibunName && roadName !== jibunName)
+              ? (roadName + ' (' + jibunName + ')')
+              : (roadName || jibunName);
+
+            allResults.push({
+              geometry: { location: new google.maps.LatLng(lat, lng) },
+              formatted_address: displayAddr,
+              name: doc.place_name || displayAddr,
+              place_id: doc.id ? ('kw_' + doc.id) : ('kw_' + lat.toFixed(5) + '_' + lng.toFixed(5)),
+              source: 'kakao_keyword'
             });
-          }
-          onDone();
-        });
-      } else {
-        onDone();
-      }
+          });
+        }
+
+        processResults(allResults, query);
+      });
     }
 
     function processResults(allResults, query) {
@@ -120,34 +147,37 @@
         var loc = r.geometry.location;
         var lat = typeof loc.lat === 'function' ? loc.lat() : loc.lat;
         var lng = typeof loc.lng === 'function' ? loc.lng() : loc.lng;
-        var key = r.place_id || (lat.toFixed(5) + ',' + lng.toFixed(5));
+        var key = lat.toFixed(5) + ',' + lng.toFixed(5);
         if (!seen[key]) {
           seen[key] = true;
           unique.push(r);
         }
       });
 
-      var bounds = map.getBounds();
-      var filtered = bounds ? unique.filter(function (r) {
-        return bounds.contains(r.geometry.location);
-      }) : unique;
-
-      if (!filtered.length) {
+      if (!unique.length) {
         closePanelAndDismissKeyboard();
-        alert('현재 화면 범위 내에서 검색 결과가 없습니다. 지도를 이동·확대 후 다시 시도하세요.');
+        alert('검색 결과가 없습니다. 주소나 장소명을 다시 확인해 주세요.');
         return;
       }
 
-      var scored = filtered.map(function (r) {
+      // 현재 화면 범위 안의 결과가 있으면 우선 표시하고, 없으면 전국 결과 전체를 표시해 해당 위치로 이동
+      var bounds = map.getBounds();
+      var inBounds = bounds ? unique.filter(function (r) {
+        return bounds.contains(r.geometry.location);
+      }) : unique;
+      var targetList = inBounds.length ? inBounds : unique;
+
+      var scored = targetList.map(function (r) {
         var name = (r.name || r.formatted_address || '').toLowerCase();
         var q = query.toLowerCase();
-        var score = name.indexOf(q) >= 0 ? 50 : 0;
-        if (name === q) score = 100;
-        else if (name.indexOf(q) === 0) score = 80;
+        var score = r.source === 'kakao_address' ? 20 : 0;
+        if (name === q) score += 100;
+        else if (name.indexOf(q) === 0) score += 80;
+        else if (name.indexOf(q) >= 0) score += 50;
         return { _score: score, result: r };
       });
       scored.sort(function (a, b) { return b._score - a._score; });
-      var results = scored.map(function (x) { return x.result; });
+      var results = scored.slice(0, 15).map(function (x) { return x.result; });
       showMarkersOnMap(results);
       closePanelAndDismissKeyboard();
     }

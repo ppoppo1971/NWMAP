@@ -1,5 +1,5 @@
 // WOORI MAP Service Worker (PWA 지원 및 Stale-While-Revalidate 초고속 캐싱)
-const CACHE_NAME = 'mwmap-cache-v11';
+const CACHE_NAME = 'mwmap-cache-v12';
 
 // 설치 시 즉시 활성화
 self.addEventListener('install', (event) => {
@@ -30,7 +30,8 @@ self.addEventListener('fetch', (event) => {
     url.hostname.includes('googleapis.com') ||
     url.hostname.includes('gstatic.com') ||
     url.hostname.includes('vworld.kr') ||
-    url.hostname.includes('google.com')
+    url.hostname.includes('google.com') ||
+    url.hostname.includes('kakao.com')
   ) {
     return; // 브라우저 기본 네트워크 처리
   }

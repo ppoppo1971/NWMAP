@@ -6,6 +6,7 @@
    * - 향후 DXF, 사진, 메모 등 기능이 붙어도 이 객체를 통해 공통 설정을 관리한다.
    */
   var GMAPS_API_KEY = 'AIzaSyDVwJrvIcbqAOX24g9JODhD7DGtTz7z2Pg'; // NDMAP과 동일 키 사용
+  var KAKAO_REST_API_KEY = 'c27024d37ac99abf233b12f0efa39099'; // 카카오 로컬(주소/장소 검색) REST API 키
 
   /**
    * 남한 영역 대략값
@@ -54,6 +55,7 @@
 
   global.MWMAP_CONFIG = {
     GMAPS_API_KEY: GMAPS_API_KEY,
+    KAKAO_REST_API_KEY: KAKAO_REST_API_KEY,
     KOREA_BOUNDS: KOREA_BOUNDS,
     ROAD_ONLY_STYLE: ROAD_ONLY_STYLE,
     ZOOM_MIN: ZOOM_MIN,
