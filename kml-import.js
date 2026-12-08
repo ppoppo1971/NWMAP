@@ -103,14 +103,26 @@
       var lng = typeof latLng.lng === 'function' ? latLng.lng() : latLng.lng;
       var idSuffix = String(Date.now());
       var addr = addressText || '주소를 찾을 수 없습니다.';
+      var isIOS = (MWMAP.localFs && typeof MWMAP.localFs.isIOS === 'function')
+        ? MWMAP.localFs.isIOS()
+        : (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+           (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+      var photoButtonsHtml = isIOS
+        ? '<button id="longpress-photo-unified-' + idSuffix + '" ' +
+          'style="width:100%;padding:8px 10px;border:none;border-radius:8px;background:#0284c7;color:#fff;font-size:13px;font-weight:600;cursor:pointer;">사진 촬영 / 가져오기</button>' +
+          '<input type="file" id="longpress-gallery-input-' + idSuffix + '" accept="image/*" style="display:none;" />'
+        : '<button id="longpress-take-photo-' + idSuffix + '" ' +
+          'style="width:100%;padding:8px 10px;border:none;border-radius:8px;background:#0284c7;color:#fff;font-size:13px;font-weight:600;cursor:pointer;margin-bottom:6px;">사진 촬영</button>' +
+          '<button id="longpress-pick-photo-' + idSuffix + '" ' +
+          'style="width:100%;padding:8px 10px;border:1px solid #334155;border-radius:8px;background:#1e293b;color:#f1f5f9;font-size:13px;font-weight:600;cursor:pointer;box-sizing:border-box;">사진 가져오기</button>' +
+          '<input type="file" id="longpress-file-input-' + idSuffix + '" accept="image/*" capture="environment" style="display:none;" />' +
+          '<input type="file" id="longpress-gallery-input-' + idSuffix + '" accept="image/*" style="display:none;" />';
       var html =
         '<div style="padding:12px;max-width:260px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:#f1f5f9;">' +
         '<div style="font-size:13px;color:#cbd5e1;margin-bottom:10px;line-height:1.4;">' + addr + '</div>' +
         '<button id="longpress-create-marker-' + idSuffix + '" ' +
         'style="width:100%;padding:8px 10px;border:none;border-radius:8px;background:#ef4444;color:#fff;font-size:13px;font-weight:600;cursor:pointer;margin-bottom:6px;">마커 생성</button>' +
-        '<button id="longpress-take-photo-' + idSuffix + '" ' +
-        'style="width:100%;padding:8px 10px;border:none;border-radius:8px;background:#0284c7;color:#fff;font-size:13px;font-weight:600;cursor:pointer;">사진 촬영</button>' +
-        '<input type="file" id="longpress-file-input-' + idSuffix + '" accept="image/*" capture="environment" style="display:none;" />' +
+        photoButtonsHtml +
         '</div>';
 
       if (s.currentInfoWindow) {
@@ -147,7 +159,10 @@
         google.maps.event.addListenerOnce(s.currentInfoWindow, 'domready', function () {
           var btn = document.getElementById('longpress-create-marker-' + idSuffix);
           var photoBtn = document.getElementById('longpress-take-photo-' + idSuffix);
+          var pickPhotoBtn = document.getElementById('longpress-pick-photo-' + idSuffix);
+          var unifiedPhotoBtn = document.getElementById('longpress-photo-unified-' + idSuffix);
           var fileInput = document.getElementById('longpress-file-input-' + idSuffix);
+          var galleryInput = document.getElementById('longpress-gallery-input-' + idSuffix);
 
           if (btn) {
             btn.addEventListener('click', function () {
@@ -174,170 +189,196 @@
             });
           }
 
+          function triggerPhotoInput(targetInput) {
+            if (!targetInput) return;
+            var isInternalMode = (MWMAP.localFs && MWMAP.localFs.getStorageMode() === 'internal');
+            if (isInternalMode) {
+              if (!s.selectedSiteId) {
+                alert('사진을 저장할 현장을 먼저 선택해 주세요.\n(프로젝트 패널에서 현장을 선택하거나 추가해 주세요)');
+                return;
+              }
+              if (typeof MWMAP.localFs.ensureDirectoryReady === 'function') {
+                MWMAP.localFs.ensureDirectoryReady().then(function (ready) {
+                  if (ready) {
+                    targetInput.value = '';
+                    targetInput.click();
+                  }
+                });
+                return;
+              }
+            }
+            targetInput.value = '';
+            targetInput.click();
+          }
+
+          function handlePhotoFileChange(e) {
+            var file = e.target.files[0];
+            if (!file) return;
+
+            var objectUrl = URL.createObjectURL(file);
+            var img = new Image();
+
+            function processLoadedImage() {
+              try {
+                var canvas = document.createElement('canvas');
+                var ctx = canvas.getContext('2d');
+                
+                // 최대 크기 1000px로 조정 (스마트폰/PC 확인에 최적화)
+                var MAX_SIZE = 1000;
+                var width = img.width;
+                var height = img.height;
+                
+                if (width > height) {
+                  if (width > MAX_SIZE) {
+                    height *= MAX_SIZE / width;
+                    width = MAX_SIZE;
+                  }
+                } else {
+                  if (height > MAX_SIZE) {
+                    width *= MAX_SIZE / height;
+                    height = MAX_SIZE;
+                  }
+                }
+                
+                canvas.width = width;
+                canvas.height = height;
+                ctx.drawImage(img, 0, 0, width, height);
+
+                // 내부메모리 저장 모드 여부 확인
+                var isInternalMode = (MWMAP.localFs && MWMAP.localFs.getStorageMode() === 'internal');
+
+                function cleanupLongPressUi() {
+                  if (s.currentInfoWindow) {
+                    s.currentInfoWindow.close();
+                    s.currentInfoWindow = null;
+                  }
+                  if (s.longPressTempMarker) {
+                    s.longPressTempMarker.setMap(null);
+                    s.longPressTempMarker = null;
+                  }
+                }
+
+                if (isInternalMode) {
+                  var activeSiteId = s.selectedSiteId;
+                  if (!activeSiteId) {
+                    alert('사진을 저장할 현장을 먼저 선택해 주세요.\n(프로젝트 패널에서 현장을 선택하거나 추가해 주세요)');
+                    return;
+                  }
+                  cleanupLongPressUi();
+                  var siteName = (MWMAP.sites && typeof MWMAP.sites.getSiteTitle === 'function')
+                    ? MWMAP.sites.getSiteTitle(activeSiteId)
+                    : activeSiteId;
+
+                  if (typeof canvas.toBlob === 'function') {
+                    canvas.toBlob(function (blob) {
+                      if (!blob) {
+                        alert('사진 변환에 실패했습니다.');
+                        return;
+                      }
+                      MWMAP.localFs.savePhotoToInternalStorage(activeSiteId, siteName, {
+                        lat: lat,
+                        lng: lng,
+                        blob: blob,
+                        memo: ''
+                      }).then(function () {
+                        if (MWMAP.sites && typeof MWMAP.sites.showSyncSuccessBadge === 'function') {
+                          MWMAP.sites.showSyncSuccessBadge();
+                        }
+                        if (MWMAP.manualMarker && typeof MWMAP.manualMarker.renderLocalMarkers === 'function') {
+                          MWMAP.manualMarker.renderLocalMarkers(activeSiteId);
+                        }
+                      }).catch(function (err) {
+                        console.error('[kml-import] 내부메모리 사진 저장 실패:', err);
+                        alert('내부메모리 사진 저장 실패: ' + (err.message || err));
+                      });
+                    }, 'image/jpeg', 0.7);
+                    return;
+                  }
+
+                  var fallbackBase64 = canvas.toDataURL('image/jpeg', 0.7);
+                  MWMAP.localFs.savePhotoToInternalStorage(activeSiteId, siteName, {
+                    lat: lat,
+                    lng: lng,
+                    base64Data: fallbackBase64,
+                    memo: ''
+                  }).then(function () {
+                    if (MWMAP.sites && typeof MWMAP.sites.showSyncSuccessBadge === 'function') {
+                      MWMAP.sites.showSyncSuccessBadge();
+                    }
+                    if (MWMAP.manualMarker && typeof MWMAP.manualMarker.renderLocalMarkers === 'function') {
+                      MWMAP.manualMarker.renderLocalMarkers(activeSiteId);
+                    }
+                  }).catch(function (err) {
+                    console.error('[kml-import] 내부메모리 사진 저장 실패:', err);
+                    alert('내부메모리 사진 저장 실패: ' + (err.message || err));
+                  });
+                } else {
+                  // 품질 0.7 (70%) 적용 (용량 초과 방지 및 선명한 화질 유지)
+                  var base64Data = canvas.toDataURL('image/jpeg', 0.7);
+                  // 1MB Firestore 안전 크기 확인 (파이어베이스 모드일 때만 적용)
+                  if (base64Data.length > 850000) {
+                    alert('사진 용량이 너무 큽니다. Firestore 한도 방지를 위해 더 작은 사진을 선택해 주세요.');
+                    return;
+                  }
+                  cleanupLongPressUi();
+                  var markers = [{
+                    lat: lat,
+                    lng: lng,
+                    title: '사진 메모',
+                    description: '',
+                    isPhoto: true,
+                    base64Data: base64Data,
+                    createdAt: new Date().toISOString()
+                  }];
+                  if (s.selectedSiteId) {
+                    MWMAP.manualMarker.saveManualMarkersForSite(s.selectedSiteId, markers);
+                  } else {
+                    MWMAP.manualMarker.openSiteSelectModalForManualMarkers(markers);
+                  }
+                }
+              } finally {
+                URL.revokeObjectURL(objectUrl);
+              }
+            }
+
+            img.onload = function () {
+              if (typeof img.decode === 'function') {
+                img.decode().then(processLoadedImage).catch(processLoadedImage);
+              } else {
+                processLoadedImage();
+              }
+            };
+            img.onerror = function () {
+              URL.revokeObjectURL(objectUrl);
+              alert('사진을 불러올 수 없습니다. 지원되는 이미지 파일(JPG, PNG 등)을 선택해 주세요.');
+            };
+            img.src = objectUrl;
+          }
+
           if (photoBtn && fileInput) {
             photoBtn.addEventListener('click', function () {
-              var isInternalMode = (MWMAP.localFs && MWMAP.localFs.getStorageMode() === 'internal');
-              if (isInternalMode) {
-                if (!s.selectedSiteId) {
-                  alert('사진을 저장할 현장을 먼저 선택해 주세요.\n(프로젝트 패널에서 현장을 선택하거나 추가해 주세요)');
-                  return;
-                }
-                if (typeof MWMAP.localFs.ensureDirectoryReady === 'function') {
-                  MWMAP.localFs.ensureDirectoryReady().then(function (ready) {
-                    if (ready) {
-                      fileInput.value = '';
-                      fileInput.click();
-                    }
-                  });
-                  return;
-                }
-              }
-              fileInput.value = '';
-              fileInput.click();
+              triggerPhotoInput(fileInput);
             });
+          }
 
-            fileInput.addEventListener('change', function (e) {
-              var file = e.target.files[0];
-              if (!file) return;
-
-              var objectUrl = URL.createObjectURL(file);
-              var img = new Image();
-
-              function processLoadedImage() {
-                try {
-                  var canvas = document.createElement('canvas');
-                  var ctx = canvas.getContext('2d');
-                  
-                  // 최대 크기 1000px로 조정 (스마트폰/PC 확인에 최적화)
-                  var MAX_SIZE = 1000;
-                  var width = img.width;
-                  var height = img.height;
-                  
-                  if (width > height) {
-                    if (width > MAX_SIZE) {
-                      height *= MAX_SIZE / width;
-                      width = MAX_SIZE;
-                    }
-                  } else {
-                    if (height > MAX_SIZE) {
-                      width *= MAX_SIZE / height;
-                      height = MAX_SIZE;
-                    }
-                  }
-                  
-                  canvas.width = width;
-                  canvas.height = height;
-                  ctx.drawImage(img, 0, 0, width, height);
-
-                  // 내부메모리 저장 모드 여부 확인
-                  var isInternalMode = (MWMAP.localFs && MWMAP.localFs.getStorageMode() === 'internal');
-
-                  function cleanupLongPressUi() {
-                    if (s.currentInfoWindow) {
-                      s.currentInfoWindow.close();
-                      s.currentInfoWindow = null;
-                    }
-                    if (s.longPressTempMarker) {
-                      s.longPressTempMarker.setMap(null);
-                      s.longPressTempMarker = null;
-                    }
-                  }
-
-                  if (isInternalMode) {
-                    var activeSiteId = s.selectedSiteId;
-                    if (!activeSiteId) {
-                      alert('사진을 저장할 현장을 먼저 선택해 주세요.\n(프로젝트 패널에서 현장을 선택하거나 추가해 주세요)');
-                      return;
-                    }
-                    cleanupLongPressUi();
-                    var siteName = (MWMAP.sites && typeof MWMAP.sites.getSiteTitle === 'function')
-                      ? MWMAP.sites.getSiteTitle(activeSiteId)
-                      : activeSiteId;
-
-                    if (typeof canvas.toBlob === 'function') {
-                      canvas.toBlob(function (blob) {
-                        if (!blob) {
-                          alert('사진 변환에 실패했습니다.');
-                          return;
-                        }
-                        MWMAP.localFs.savePhotoToInternalStorage(activeSiteId, siteName, {
-                          lat: lat,
-                          lng: lng,
-                          blob: blob,
-                          memo: ''
-                        }).then(function () {
-                          if (MWMAP.sites && typeof MWMAP.sites.showSyncSuccessBadge === 'function') {
-                            MWMAP.sites.showSyncSuccessBadge();
-                          }
-                          if (MWMAP.manualMarker && typeof MWMAP.manualMarker.renderLocalMarkers === 'function') {
-                            MWMAP.manualMarker.renderLocalMarkers(activeSiteId);
-                          }
-                        }).catch(function (err) {
-                          console.error('[kml-import] 내부메모리 사진 저장 실패:', err);
-                          alert('내부메모리 사진 저장 실패: ' + (err.message || err));
-                        });
-                      }, 'image/jpeg', 0.7);
-                      return;
-                    }
-
-                    var fallbackBase64 = canvas.toDataURL('image/jpeg', 0.7);
-                    MWMAP.localFs.savePhotoToInternalStorage(activeSiteId, siteName, {
-                      lat: lat,
-                      lng: lng,
-                      base64Data: fallbackBase64,
-                      memo: ''
-                    }).then(function () {
-                      if (MWMAP.sites && typeof MWMAP.sites.showSyncSuccessBadge === 'function') {
-                        MWMAP.sites.showSyncSuccessBadge();
-                      }
-                      if (MWMAP.manualMarker && typeof MWMAP.manualMarker.renderLocalMarkers === 'function') {
-                        MWMAP.manualMarker.renderLocalMarkers(activeSiteId);
-                      }
-                    }).catch(function (err) {
-                      console.error('[kml-import] 내부메모리 사진 저장 실패:', err);
-                      alert('내부메모리 사진 저장 실패: ' + (err.message || err));
-                    });
-                  } else {
-                    // 품질 0.7 (70%) 적용 (용량 초과 방지 및 선명한 화질 유지)
-                    var base64Data = canvas.toDataURL('image/jpeg', 0.7);
-                    // 1MB Firestore 안전 크기 확인 (파이어베이스 모드일 때만 적용)
-                    if (base64Data.length > 850000) {
-                      alert('사진 용량이 너무 큽니다. Firestore 한도 방지를 위해 더 작은 사진을 선택해 주세요.');
-                      return;
-                    }
-                    cleanupLongPressUi();
-                    var markers = [{
-                      lat: lat,
-                      lng: lng,
-                      title: '사진 메모',
-                      description: '',
-                      isPhoto: true,
-                      base64Data: base64Data,
-                      createdAt: new Date().toISOString()
-                    }];
-                    if (s.selectedSiteId) {
-                      MWMAP.manualMarker.saveManualMarkersForSite(s.selectedSiteId, markers);
-                    } else {
-                      MWMAP.manualMarker.openSiteSelectModalForManualMarkers(markers);
-                    }
-                  }
-                } finally {
-                  URL.revokeObjectURL(objectUrl);
-                }
-              }
-
-              img.onload = function () {
-                if (typeof img.decode === 'function') {
-                  img.decode().then(processLoadedImage).catch(processLoadedImage);
-                } else {
-                  processLoadedImage();
-                }
-              };
-              img.onerror = function () {
-                URL.revokeObjectURL(objectUrl);
-              };
-              img.src = objectUrl;
+          if (pickPhotoBtn && galleryInput) {
+            pickPhotoBtn.addEventListener('click', function () {
+              triggerPhotoInput(galleryInput);
             });
+          }
+
+          if (unifiedPhotoBtn && galleryInput) {
+            unifiedPhotoBtn.addEventListener('click', function () {
+              triggerPhotoInput(galleryInput);
+            });
+          }
+
+          if (fileInput) {
+            fileInput.addEventListener('change', handlePhotoFileChange);
+          }
+
+          if (galleryInput) {
+            galleryInput.addEventListener('change', handlePhotoFileChange);
           }
         });
       }

@@ -190,13 +190,14 @@
     }
 
     // 캡처 단계에서 이벤트를 받아, 객체 위에서도 롱프레스 감지
+    // passive: true 적용으로 모바일 터치 드래그·확대축소 시 브라우저 대기 지연 제거
     mapEl.addEventListener('mousedown', handlePointerDown, true);
-    mapEl.addEventListener('touchstart', handlePointerDown, true);
+    mapEl.addEventListener('touchstart', handlePointerDown, { capture: true, passive: true });
     mapEl.addEventListener('mousemove', handlePointerMove, true);
-    mapEl.addEventListener('touchmove', handlePointerMove, true);
+    mapEl.addEventListener('touchmove', handlePointerMove, { capture: true, passive: true });
     mapEl.addEventListener('mouseup', handlePointerUpOrCancel, true);
-    mapEl.addEventListener('touchend', handlePointerUpOrCancel, true);
-    mapEl.addEventListener('touchcancel', handlePointerUpOrCancel, true);
+    mapEl.addEventListener('touchend', handlePointerUpOrCancel, { capture: true, passive: true });
+    mapEl.addEventListener('touchcancel', handlePointerUpOrCancel, { capture: true, passive: true });
     // 모바일 롱프레스 시 브라우저 기본 컨텍스트 메뉴(돋보기/복사 등) 억제 (터치 입력일 때만)
     mapEl.addEventListener('contextmenu', function (e) {
       if (e.pointerType === 'touch' || lastInputWasTouch) {
