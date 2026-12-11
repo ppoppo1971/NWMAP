@@ -2,12 +2,11 @@
 
 /**
  * 지도 초기화 및 줌 컨트롤
- * - create(): 지도·Geocoder 생성, MWMAP.map / MWMAP.geocoder 설정
+ * - create(): 지도 생성, MWMAP.map 설정
  * - bindZoomControls(): 확대/축소 버튼 바인딩
  */
 (function (MWMAP) {
   var map = null;
-  var geocoder = null;
 
   function create() {
     var cfg = window.MWMAP_CONFIG || {};
@@ -75,19 +74,19 @@
     map.mapTypes.set('브이월드일반', vworldRoadmapType);
     map.mapTypes.set('브이월드영상', vworldSatelliteType);
 
-    geocoder = new google.maps.Geocoder();
     MWMAP.map = map;
-    MWMAP.geocoder = geocoder;
     // 롱프레스 시 오버레이 클릭 1회 무시용 플래그
     MWMAP._skipOverlayClickOnce = false;
 
     // 지도 롱프레스 감지용 변수
     var longPressTimer = null;
+    var longPressResetTimer = null;
     var longPressStartLatLng = null;
     var longPressTriggered = false;
     var LONG_PRESS_DURATION = 600; // ms
     var longPressStartClient = null; // pointer down 시 화면 좌표
     var lastInputWasTouch = false;
+    var lastTouchTimestamp = 0;
 
     function clearLongPressTimer() {
       if (longPressTimer) {
@@ -96,9 +95,27 @@
       }
     }
 
+    function clearLongPressResetTimer() {
+      if (longPressResetTimer) {
+        clearTimeout(longPressResetTimer);
+        longPressResetTimer = null;
+      }
+    }
+
+    function scheduleLongPressFlagReset() {
+      clearLongPressResetTimer();
+      longPressResetTimer = setTimeout(function () {
+        longPressResetTimer = null;
+        longPressTriggered = false;
+        MWMAP._skipOverlayClickOnce = false;
+        MWMAP._skipMapClickCloseOnce = false;
+      }, 450);
+    }
+
     // 지도 선택 시 양쪽 사이드 패널 자동 닫기 (롱프레스 클릭은 무시)
     google.maps.event.addListener(map, 'click', function () {
       if (longPressTriggered) {
+        clearLongPressResetTimer();
         longPressTriggered = false;
         MWMAP._skipMapClickCloseOnce = true;
         return;
@@ -111,7 +128,7 @@
       }
     });
 
-    // 픽셀 좌표 → 위경도 변환
+    // 픽셀 좌표 → 위경도 변환 (Web Mercator 투영 우선 사용)
     function clientPointToLatLng(clientX, clientY) {
       var rect = mapEl.getBoundingClientRect();
       if (!rect || !rect.width || !rect.height) return map.getCenter();
@@ -125,13 +142,33 @@
 
       var sw = bounds.getSouthWest();
       var ne = bounds.getNorthEast();
+      var proj = map.getProjection && map.getProjection();
+      if (proj && typeof proj.fromLatLngToPoint === 'function' && typeof proj.fromPointToLatLng === 'function') {
+        var nePoint = proj.fromLatLngToPoint(ne);
+        var swPoint = proj.fromLatLngToPoint(sw);
+        if (nePoint && swPoint) {
+          var neX = nePoint.x;
+          if (neX < swPoint.x) neX += 256;
+          var worldX = swPoint.x + xRatio * (neX - swPoint.x);
+          if (worldX >= 256) worldX -= 256;
+          var worldY = nePoint.y + yRatio * (swPoint.y - nePoint.y);
+          var exactLatLng = proj.fromPointToLatLng(new google.maps.Point(worldX, worldY));
+          if (exactLatLng && isFinite(exactLatLng.lat()) && isFinite(exactLatLng.lng())) {
+            return exactLatLng;
+          }
+        }
+      }
+
       var lat = ne.lat() - yRatio * (ne.lat() - sw.lat());
       var lng = sw.lng() + xRatio * (ne.lng() - sw.lng());
       return new google.maps.LatLng(lat, lng);
     }
 
     function startLongPressFromClientPoint(clientX, clientY) {
+      clearLongPressResetTimer();
       longPressTriggered = false;
+      MWMAP._skipOverlayClickOnce = false;
+      MWMAP._skipMapClickCloseOnce = false;
       longPressStartClient = { x: clientX, y: clientY };
       longPressStartLatLng = clientPointToLatLng(clientX, clientY);
       clearLongPressTimer();
@@ -153,6 +190,16 @@
       if (e.type === 'mousedown' && e.button === 2) return;
       // 멀티터치는 롱프레스에서 제외
       if (e.type === 'touchstart' && e.touches && e.touches.length !== 1) return;
+      // 모바일 터치 직후 브라우저가 발생시키는 합성 mousedown 차단
+      if (e.type === 'touchstart') {
+        lastTouchTimestamp = Date.now();
+      } else if (e.type === 'mousedown' && (Date.now() - lastTouchTimestamp) < 800) {
+        return;
+      }
+      // 열린 InfoWindow 말풍선 내부 터치/드래그는 새 롱프레스로 처리하지 않음
+      if (e.target && typeof e.target.closest === 'function' && e.target.closest('.gm-style-iw, .gm-style-iw-c, .gm-style-iw-a')) {
+        return;
+      }
       lastInputWasTouch = (e.type === 'touchstart');
 
       var clientX, clientY;
@@ -184,9 +231,15 @@
       }
     }
 
-    function handlePointerUpOrCancel() {
+    function handlePointerUpOrCancel(e) {
+      if (e && (e.type === 'touchend' || e.type === 'touchcancel')) {
+        lastTouchTimestamp = Date.now();
+      }
       longPressStartClient = null;
       clearLongPressTimer();
+      if (longPressTriggered) {
+        scheduleLongPressFlagReset();
+      }
     }
 
     // 캡처 단계에서 이벤트를 받아, 객체 위에서도 롱프레스 감지
@@ -205,9 +258,13 @@
       }
     });
 
-    // 데스크톱: 마우스 오른쪽 클릭으로도 롱프레스 기능 실행
+    // 데스크톱: 마우스 오른쪽 클릭으로도 롱프레스 기능 실행 (우클릭은 map click을 발생시키지 않으므로 플래그 남기지 않음)
     google.maps.event.addListener(map, 'rightclick', function (event) {
-      longPressTriggered = true;
+      clearLongPressTimer();
+      clearLongPressResetTimer();
+      longPressTriggered = false;
+      MWMAP._skipOverlayClickOnce = false;
+      MWMAP._skipMapClickCloseOnce = false;
       var latLng = event && event.latLng ? event.latLng : null;
       if (latLng) {
         window.dispatchEvent(new CustomEvent('mwmappMapLongPress', {
