@@ -22,6 +22,48 @@
   var _sitePrimaryRendered = false;
   var _kmlWriteQueue = Promise.resolve();
   var _longPressReqId = 0;
+  var _googleGeocoder = null;
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatCoordsFallback(latVal, lngVal) {
+    if (typeof latVal === 'number' && typeof lngVal === 'number' && isFinite(latVal) && isFinite(lngVal)) {
+      return '좌표: ' + latVal.toFixed(6) + ', ' + lngVal.toFixed(6);
+    }
+    return '주소를 찾을 수 없습니다.';
+  }
+
+  function formatGoogleAddress(results) {
+    if (!Array.isArray(results) || !results.length) return '';
+    var chosen = null;
+    for (var i = 0; i < results.length; i++) {
+      var item = results[i];
+      if (!item || !item.formatted_address) continue;
+      var types = Array.isArray(item.types) ? item.types : [];
+      if (types.indexOf('plus_code') === -1) {
+        chosen = item.formatted_address;
+        break;
+      }
+    }
+    if (!chosen) {
+      for (var j = 0; j < results.length; j++) {
+        if (results[j] && results[j].formatted_address) {
+          chosen = results[j].formatted_address;
+          break;
+        }
+      }
+    }
+    if (!chosen) return '';
+    var trimmed = String(chosen).replace(/^대한민국\s+/, '').trim();
+    return trimmed || String(chosen).trim();
+  }
 
   function enqueueKmlWrite(fn) {
     var next = _kmlWriteQueue.then(fn);
@@ -66,7 +108,6 @@
   function handleMapLongPress(latLng) {
     var s = getState();
     var map = MWMAP.map;
-    var geocoder = MWMAP.geocoder;
     if (!map) return;
     if (s.isManualRouteMode || s.isMeasureMode) return;
 
@@ -76,6 +117,11 @@
     }
     if (s.longPressTempMarker && s.longPressTempMarker.setMap) {
       s.longPressTempMarker.setMap(null);
+      s.longPressTempMarker = null;
+    }
+    if (s.mapClickCloseListener && typeof google !== 'undefined' && google.maps && google.maps.event) {
+      google.maps.event.removeListener(s.mapClickCloseListener);
+      s.mapClickCloseListener = null;
     }
 
     s.longPressTempMarker = new google.maps.Marker({
@@ -94,15 +140,33 @@
 
     var reqId = ++_longPressReqId;
     var activeMarker = s.longPressTempMarker;
+    var latVal = typeof latLng.lat === 'function' ? latLng.lat() : latLng.lat;
+    var lngVal = typeof latLng.lng === 'function' ? latLng.lng() : latLng.lng;
+    var currentAddrText = '주소 조회 중...';
+    var activeAddrElId = '';
+
+    function updateAddressText(newText) {
+      if (reqId !== _longPressReqId || s.isManualRouteMode || s.isMeasureMode || s.longPressTempMarker !== activeMarker) {
+        return;
+      }
+      currentAddrText = newText || formatCoordsFallback(latVal, lngVal);
+      if (activeAddrElId) {
+        var addrEl = document.getElementById(activeAddrElId);
+        if (addrEl) {
+          addrEl.textContent = currentAddrText;
+        }
+      }
+    }
 
     function openInfo(addressText) {
       if (reqId !== _longPressReqId || s.isManualRouteMode || s.isMeasureMode || s.longPressTempMarker !== activeMarker) {
         return;
       }
-      var lat = typeof latLng.lat === 'function' ? latLng.lat() : latLng.lat;
-      var lng = typeof latLng.lng === 'function' ? latLng.lng() : latLng.lng;
+      var lat = latVal;
+      var lng = lngVal;
       var idSuffix = String(Date.now());
-      var addr = addressText || '주소를 찾을 수 없습니다.';
+      activeAddrElId = 'longpress-addr-' + idSuffix;
+      currentAddrText = addressText || formatCoordsFallback(latVal, lngVal);
       var isIOS = (MWMAP.localFs && typeof MWMAP.localFs.isIOS === 'function')
         ? MWMAP.localFs.isIOS()
         : (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
@@ -119,7 +183,7 @@
           '<input type="file" id="longpress-gallery-input-' + idSuffix + '" accept="image/*" style="display:none;" />';
       var html =
         '<div style="padding:12px;max-width:260px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:#f1f5f9;">' +
-        '<div style="font-size:13px;color:#cbd5e1;margin-bottom:10px;line-height:1.4;">' + addr + '</div>' +
+        '<div id="' + activeAddrElId + '" style="font-size:13px;color:#cbd5e1;margin-bottom:10px;line-height:1.4;">' + escapeHtml(currentAddrText) + '</div>' +
         '<button id="longpress-create-marker-' + idSuffix + '" ' +
         'style="width:100%;padding:8px 10px;border:none;border-radius:8px;background:#ef4444;color:#fff;font-size:13px;font-weight:600;cursor:pointer;margin-bottom:6px;">마커 생성</button>' +
         photoButtonsHtml +
@@ -153,10 +217,29 @@
           s.longPressTempMarker.setMap(null);
           s.longPressTempMarker = null;
         }
+        if (s.mapClickCloseListener && google && google.maps && google.maps.event) {
+          google.maps.event.removeListener(s.mapClickCloseListener);
+          s.mapClickCloseListener = null;
+        }
       });
 
       if (google && google.maps && google.maps.event) {
+        google.maps.event.addListenerOnce(s.currentInfoWindow, 'closeclick', function () {
+          s.currentInfoWindow = null;
+          if (s.longPressTempMarker) {
+            s.longPressTempMarker.setMap(null);
+            s.longPressTempMarker = null;
+          }
+          if (s.mapClickCloseListener) {
+            google.maps.event.removeListener(s.mapClickCloseListener);
+            s.mapClickCloseListener = null;
+          }
+        });
         google.maps.event.addListenerOnce(s.currentInfoWindow, 'domready', function () {
+          var addrEl = document.getElementById(activeAddrElId);
+          if (addrEl) {
+            addrEl.textContent = currentAddrText;
+          }
           var btn = document.getElementById('longpress-create-marker-' + idSuffix);
           var photoBtn = document.getElementById('longpress-take-photo-' + idSuffix);
           var pickPhotoBtn = document.getElementById('longpress-pick-photo-' + idSuffix);
@@ -173,6 +256,10 @@
               if (s.longPressTempMarker) {
                 s.longPressTempMarker.setMap(null);
                 s.longPressTempMarker = null;
+              }
+              if (s.mapClickCloseListener && google && google.maps && google.maps.event) {
+                google.maps.event.removeListener(s.mapClickCloseListener);
+                s.mapClickCloseListener = null;
               }
               var markers = [{
                 lat: lat,
@@ -255,6 +342,10 @@
                   if (s.longPressTempMarker) {
                     s.longPressTempMarker.setMap(null);
                     s.longPressTempMarker = null;
+                  }
+                  if (s.mapClickCloseListener && google && google.maps && google.maps.event) {
+                    google.maps.event.removeListener(s.mapClickCloseListener);
+                    s.mapClickCloseListener = null;
                   }
                 }
 
@@ -384,55 +475,46 @@
       }
     }
 
-    var kakaoKey = (window.MWMAP_CONFIG && window.MWMAP_CONFIG.KAKAO_REST_API_KEY) || '';
-    var latVal = typeof latLng.lat === 'function' ? latLng.lat() : latLng.lat;
-    var lngVal = typeof latLng.lng === 'function' ? latLng.lng() : latLng.lng;
+    openInfo('주소 조회 중...');
 
-    if (kakaoKey && typeof fetch === 'function' && typeof latVal === 'number' && typeof lngVal === 'number') {
-      var headers = { Authorization: 'KakaoAK ' + kakaoKey };
-      var coordUrl = 'https://dapi.kakao.com/v2/local/geo/coord2address.json?x=' +
-        encodeURIComponent(lngVal) + '&y=' + encodeURIComponent(latVal) + '&input_coord=WGS84';
+    var hasValidCoords = typeof latVal === 'number' && typeof lngVal === 'number' && isFinite(latVal) && isFinite(lngVal);
 
-      fetch(coordUrl, { headers: headers })
-        .then(function (res) {
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          return res.json();
-        })
-        .then(function (data) {
-          var doc = data && Array.isArray(data.documents) && data.documents.length ? data.documents[0] : null;
-          if (doc) {
-            var roadAddr = (doc.road_address && doc.road_address.address_name) ? doc.road_address.address_name : '';
-            var jibunAddr = (doc.address && doc.address.address_name) ? doc.address.address_name : '';
-            if (roadAddr && jibunAddr && roadAddr !== jibunAddr) {
-              openInfo(roadAddr + ' (' + jibunAddr + ')');
-              return;
-            }
-            if (roadAddr || jibunAddr) {
-              openInfo(roadAddr || jibunAddr);
-              return;
+    if (hasValidCoords && typeof google !== 'undefined' && google.maps && typeof google.maps.Geocoder === 'function') {
+      _googleGeocoder = _googleGeocoder || new google.maps.Geocoder();
+      var settled = false;
+      var geoTimer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        console.warn('[Google Geocoder] 주소 조회 시간 초과');
+        updateAddressText(formatCoordsFallback(latVal, lngVal));
+      }, 8000);
+
+      try {
+        _googleGeocoder.geocode(
+          { location: { lat: latVal, lng: lngVal }, language: 'ko' },
+          function (results, status) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(geoTimer);
+            if (status === 'OK' && Array.isArray(results) && results.length > 0) {
+              var formatted = formatGoogleAddress(results);
+              updateAddressText(formatted || formatCoordsFallback(latVal, lngVal));
+            } else {
+              console.warn('[Google Geocoder] 좌표→주소 조회 실패:', status);
+              updateAddressText(formatCoordsFallback(latVal, lngVal));
             }
           }
-          // 산·임야 등 지번/도로명이 없는 지점은 행정구역(법정동/리) 주소로 보완
-          var regionUrl = 'https://dapi.kakao.com/v2/local/geo/coord2regioncode.json?x=' +
-            encodeURIComponent(lngVal) + '&y=' + encodeURIComponent(latVal) + '&input_coord=WGS84';
-          return fetch(regionUrl, { headers: headers })
-            .then(function (r) { return r.ok ? r.json() : null; })
-            .then(function (rData) {
-              var docs = rData && Array.isArray(rData.documents) ? rData.documents : [];
-              var bDoc = null;
-              for (var i = 0; i < docs.length; i++) {
-                if (docs[i] && docs[i].region_type === 'B') { bDoc = docs[i]; break; }
-              }
-              var picked = bDoc || docs[0];
-              openInfo((picked && picked.address_name) ? picked.address_name : '');
-            });
-        })
-        .catch(function (err) {
-          console.warn('[Kakao] 좌표→주소 조회 실패:', err);
-          openInfo('');
-        });
+        );
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          clearTimeout(geoTimer);
+          console.warn('[Google Geocoder] 호출 예외:', err);
+          updateAddressText(formatCoordsFallback(latVal, lngVal));
+        }
+      }
     } else {
-      openInfo('');
+      updateAddressText(formatCoordsFallback(latVal, lngVal));
     }
   }
 
