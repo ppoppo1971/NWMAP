@@ -330,6 +330,7 @@ a[href^="https://maps.google.com/maps"],
 #kml-import-btn,
 #add-route-btn,
 #measure-dist-btn,
+#delete-photos-btn,
 #export-photos-btn {
   width: 100%;
   min-height: 40px;
@@ -350,6 +351,7 @@ a[href^="https://maps.google.com/maps"],
 #kml-import-btn:hover,
 #add-route-btn:hover,
 #measure-dist-btn:hover,
+#delete-photos-btn:hover,
 #export-photos-btn:hover {
   background: var(--bg-hover);
   border-color: #475569;
@@ -358,6 +360,7 @@ a[href^="https://maps.google.com/maps"],
 #kml-import-btn:active,
 #add-route-btn:active,
 #measure-dist-btn:active,
+#delete-photos-btn:active,
 #export-photos-btn:active { transform: scale(0.98); }
 
 #project-panel {
@@ -1045,6 +1048,141 @@ a[href^="https://maps.google.com/maps"],
   .measure-action-btn { padding: 4px 3px; font-size: 0.64rem; }
 }
 
+/* 날짜별 사진 삭제 모달 (다크 슬레이트) */
+#delete-photos-overlay {
+  position: fixed;
+  top: 0; left: 0; right: 0; bottom: 0;
+  z-index: 2050;
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(4px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+}
+#delete-photos-overlay.show { display: flex; }
+#delete-photos-dialog {
+  width: 100%;
+  max-width: 360px;
+  max-height: 82vh;
+  background: var(--bg-base);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  padding: 16px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: var(--text-primary);
+}
+#delete-photos-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+#delete-photos-summary {
+  font-size: 0.82rem;
+  color: #38bdf8;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+.delete-photos-tools {
+  display: flex;
+  gap: 6px;
+}
+.delete-photos-tool-btn {
+  flex: 1;
+  padding: 6px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.delete-photos-tool-btn:hover { background: var(--bg-hover); }
+#delete-photos-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.delete-date-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 0.86rem;
+}
+.delete-date-row:hover { background: var(--bg-hover); }
+.delete-date-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.delete-date-left input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.delete-date-count {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.delete-photos-empty {
+  text-align: center;
+  padding: 20px 8px;
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+}
+.delete-photos-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+}
+#delete-photos-confirm-btn,
+#delete-photos-cancel-btn {
+  flex: 1;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 8px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+#delete-photos-confirm-btn {
+  background: var(--danger);
+  color: #ffffff;
+}
+#delete-photos-confirm-btn:hover { background: #b91c1c; }
+#delete-photos-confirm-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+#delete-photos-cancel-btn {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+}
+#delete-photos-cancel-btn:hover { background: var(--bg-hover); }
+
   </style>
 </head>
 <body>
@@ -1076,6 +1214,7 @@ a[href^="https://maps.google.com/maps"],
       <button type="button" id="add-route-btn" title="수동 경로 추가">경로추가</button>
       <button type="button" id="measure-dist-btn" title="거리 측정">거리측정</button>
       <button type="button" id="map-type-inner-btn" title="지도 종류 선택">MAP · 구글(도로)</button>
+      <button type="button" id="delete-photos-btn">사진삭제</button>
       <button type="button" id="export-photos-btn">사진내보내기</button>
       <!-- 사진 저장 방식 메뉴 (오른쪽 사이드바 위치) -->
       <div id="photo-storage-section">
@@ -1219,6 +1358,23 @@ a[href^="https://maps.google.com/maps"],
     </div>
   </div>
 
+  <!-- 날짜별 사진 삭제 모달 -->
+  <div id="delete-photos-overlay" aria-hidden="true">
+    <div id="delete-photos-dialog" role="dialog" aria-labelledby="delete-photos-title">
+      <h3 id="delete-photos-title">날짜별 사진 삭제</h3>
+      <div id="delete-photos-summary">사진 목록을 불러오는 중...</div>
+      <div class="delete-photos-tools">
+        <button type="button" id="delete-photos-all-btn" class="delete-photos-tool-btn">전체 선택</button>
+        <button type="button" id="delete-photos-none-btn" class="delete-photos-tool-btn">전체 해제</button>
+      </div>
+      <div id="delete-photos-list"></div>
+      <div class="delete-photos-actions">
+        <button type="button" id="delete-photos-confirm-btn" disabled>선택 삭제</button>
+        <button type="button" id="delete-photos-cancel-btn">취소</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 전역 설정 → Firebase 인라인 → 모듈 → 진입점 (분리 전 구조) -->
   <script src="config.js"></script>
   <!-- KML/KMZ → GeoJSON 변환용 라이브러리 (defer로 지도 초기 로딩 차단 방지) -->
@@ -1299,7 +1455,7 @@ a[href^="https://maps.google.com/maps"],
       var s = document.createElement('script');
       s.src = 'https://maps.googleapis.com/maps/api/js?key=' +
         encodeURIComponent(C.GMAPS_API_KEY) +
-        '&libraries=geometry,places&language=ko&region=KR&callback=initMap&loading=async';
+        '&libraries=geometry&language=ko&region=KR&callback=initMap&loading=async';
       s.async = true;
       s.defer = true;
       document.head.appendChild(s);
